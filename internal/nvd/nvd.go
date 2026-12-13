@@ -2,23 +2,19 @@ package nvd
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
+	"cvescan/internal/cache"
 	"cvescan/internal/version"
 )
 
@@ -184,68 +180,13 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 // ---------------------------------------------------------------------------
-// Disk cache
-// ---------------------------------------------------------------------------
-
-// diskCache stores raw API responses keyed by their request URL. The file
-// modification time doubles as the fetch timestamp.
-type diskCache struct {
-	dir string
-}
-
-func newDiskCache() *diskCache {
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		dir = os.TempDir()
-	}
-	dir = filepath.Join(dir, "cvescan")
-	_ = os.MkdirAll(dir, 0o755)
-	return &diskCache{dir: dir}
-}
-
-func (c *diskCache) path(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return filepath.Join(c.dir, hex.EncodeToString(sum[:])+".json")
-}
-
-func (c *diskCache) get(key string, ttl time.Duration) ([]byte, bool) {
-	p := c.path(key)
-	info, err := os.Stat(p)
-	if err != nil {
-		return nil, false
-	}
-	if time.Since(info.ModTime()) > ttl {
-		return nil, false
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return nil, false
-	}
-	return data, true
-}
-
-// cacheSeq makes cache temp filenames unique, so concurrent workers that
-// fetch the same URL never write the same temp file.
-var cacheSeq atomic.Uint64
-
-func (c *diskCache) set(key string, data []byte) {
-	p := c.path(key)
-	tmp := fmt.Sprintf("%s.%d.tmp", p, cacheSeq.Add(1))
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		_ = os.Remove(tmp)
-		return
-	}
-	_ = os.Rename(tmp, p)
-}
-
-// ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
 
 type Client struct {
 	http    *http.Client
 	apiKey  string
-	cache   *diskCache
+	cache   *cache.Cache
 	refresh bool
 	rl      *rateLimiter
 }
@@ -254,7 +195,7 @@ func NewClient(apiKey string, refresh bool, timeout time.Duration) *Client {
 	return &Client{
 		http:    &http.Client{Timeout: timeout},
 		apiKey:  strings.TrimSpace(apiKey),
-		cache:   newDiskCache(),
+		cache:   cache.New(),
 		refresh: refresh,
 		rl:      newRateLimiter(strings.TrimSpace(apiKey) != ""),
 	}
@@ -265,7 +206,7 @@ func (c *Client) get(ctx context.Context, endpoint string, query url.Values, ttl
 	full := nvdBaseURL + endpoint + "?" + query.Encode()
 
 	if !c.refresh {
-		if data, ok := c.cache.get(full, ttl); ok {
+		if data, ok := c.cache.Get(full, ttl); ok {
 			return data, nil
 		}
 	}
@@ -305,7 +246,7 @@ func (c *Client) get(ctx context.Context, endpoint string, query url.Values, ttl
 		}
 
 		if resp.StatusCode == http.StatusOK {
-			c.cache.set(full, body)
+			c.cache.Set(full, body)
 			return body, nil
 		}
 
