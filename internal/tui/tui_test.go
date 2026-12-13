@@ -297,6 +297,38 @@ func TestDetailLinkNavigationOpensURL(t *testing.T) {
 	}
 }
 
+func TestDetailContentShowsExploitIntel(t *testing.T) {
+	f := sampleFindings()[0]
+	f.InKEV = true
+	f.KEVDueDate = "2026-12-25"
+	f.EPSS = 0.87
+	out, _ := detailContent(f, 80, -1, nil, nil)
+	for _, want := range []string{"Exploit intelligence", "confirmed exploited in the wild", "2026-12-25", "EPSS", "0.87"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("detail missing %q in:\n%s", want, out)
+		}
+	}
+	// An unenriched finding carries no exploit-intelligence section.
+	plain, _ := detailContent(sampleFindings()[1], 80, -1, nil, nil)
+	if strings.Contains(plain, "Exploit intelligence") {
+		t.Fatalf("unenriched detail should not show the section:\n%s", plain)
+	}
+}
+
+func TestViewMarksKEVFindings(t *testing.T) {
+	// A finding the CISA catalog confirms is exploited in the wild carries
+	// a lightning bolt in the table's CVE column.
+	m := newTUIModel(&report.Result{Findings: []report.Finding{
+		{App: "log4j", AppVersion: "2.14", CVEID: "CVE-1", Severity: "CRITICAL", Score: 9.8, InKEV: true},
+		{App: "Safari", AppVersion: "18.0", CVEID: "CVE-2", Severity: "HIGH", Score: 7.5},
+	}})
+	m.width, m.height = 120, 40
+	view := m.View()
+	if !strings.Contains(view, "⚡") {
+		t.Fatalf("view missing the KEV marker:\n%s", view)
+	}
+}
+
 func TestDateOnly(t *testing.T) {
 	if got := dateOnly("2026-05-14T10:15:11.123"); got != "2026-05-14" {
 		t.Fatalf("got %q", got)

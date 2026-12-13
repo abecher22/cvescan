@@ -17,6 +17,16 @@ func userPrompt(f report.Finding) string {
 		b.WriteString("Type: browser extension\n")
 	}
 	fmt.Fprintf(&b, "Severity: %s (%.1f)\n", f.Severity, f.Score)
+	if f.InKEV {
+		b.WriteString("Exploit intelligence: confirmed exploited in the wild (CISA KEV")
+		if f.KEVDueDate != "" {
+			fmt.Fprintf(&b, ", remediate by %s", f.KEVDueDate)
+		}
+		b.WriteString(").\n")
+	}
+	if f.EPSS > 0 {
+		fmt.Fprintf(&b, "EPSS: %.2f probability of exploitation in the next 30 days\n", f.EPSS)
+	}
 	fmt.Fprintf(&b, "Affected range: %s\n", f.AffectedRange)
 	desc := strings.TrimSpace(f.Description)
 	if len(desc) > 800 {

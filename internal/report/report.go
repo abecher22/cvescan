@@ -39,6 +39,16 @@ type Finding struct {
 	CVSSVersion   string   `json:"cvssVersion,omitempty"`
 	Published     string   `json:"published,omitempty"`
 	LastModified  string   `json:"lastModified,omitempty"`
+	// InKEV marks a finding whose CVE is in the CISA Known Exploited
+	// Vulnerabilities catalog — confirmed exploited in the wild.
+	InKEV bool `json:"kev,omitempty"`
+	// KEVDueDate is the catalog's remediation due date for the CVE
+	// (YYYY-MM-DD); empty when the CVE is not in the catalog.
+	KEVDueDate string `json:"kevDueDate,omitempty"`
+	// EPSS is the FIRST.org Exploit Prediction Scoring System probability
+	// (0-1) that the CVE is exploited in the wild within 30 days; 0 when
+	// no score is published.
+	EPSS float64 `json:"epss,omitempty"`
 }
 
 // TargetError records a scan target that could not be scanned — an NVD

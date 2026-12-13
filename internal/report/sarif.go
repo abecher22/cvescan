@@ -101,24 +101,38 @@ func sarifResultFor(f Finding) sarifResult {
 		fmt.Fprintf(&msg, " (%s)", f.AffectedRange)
 	}
 
-	return sarifResult{
-		RuleID:  f.CVEID,
-		Level:   level,
-		Message: sarifMessage{Text: msg.String()},
-		Properties: map[string]any{
-			// The property code scanning platforms read the numeric
-			// severity from; a scoreless finding reports 0.0.
-			"security-severity": fmt.Sprintf("%.1f", f.Score),
-			// A stable fingerprint of the finding: platforms dedupe
-			// across uploads with it, so re-uploading the same scan
-			// does not re-report every finding as new. The fingerprint
-			// names the CVE, the app, and its version — not the
-			// severity or the exploit intelligence, which may be
-			// refined between scans without making the finding new.
-			"partialFingerprints": map[string]string{
-				"cvescan/v1": findingFingerprint(f),
-			},
+	props := map[string]any{
+		// The property code scanning platforms read the numeric
+		// severity from; a scoreless finding reports 0.0.
+		"security-severity": fmt.Sprintf("%.1f", f.Score),
+		// A stable fingerprint of the finding: platforms dedupe
+		// across uploads with it, so re-uploading the same scan
+		// does not re-report every finding as new. The fingerprint
+		// names the CVE, the app, and its version — not the
+		// severity or the exploit intelligence, which may be
+		// refined between scans without making the finding new.
+		"partialFingerprints": map[string]string{
+			"cvescan/v1": findingFingerprint(f),
 		},
+	}
+	// Exploit intelligence, when the scan enriched the finding: KEV
+	// membership and the EPSS probability, for platforms and readers
+	// that filter on them.
+	if f.InKEV {
+		props["kev"] = true
+		if f.KEVDueDate != "" {
+			props["kevDueDate"] = f.KEVDueDate
+		}
+	}
+	if f.EPSS > 0 {
+		props["epss"] = f.EPSS
+	}
+
+	return sarifResult{
+		RuleID:     f.CVEID,
+		Level:      level,
+		Message:    sarifMessage{Text: msg.String()},
+		Properties: props,
 	}
 }
 

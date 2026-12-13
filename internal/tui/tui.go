@@ -1454,6 +1454,11 @@ func (m tuiModel) renderRow(cols []findingColumn, i int) string {
 			cell = f.AppVersion
 		case "CVE":
 			cell = tuiCVEStyle.Render(f.CVEID)
+			if f.InKEV {
+				// A lightning bolt marks a CVE the CISA catalog
+				// confirms is exploited in the wild.
+				cell += " ⚡"
+			}
 		case "AFFECTED":
 			cell = tuiAffectedStyle.Render(f.AffectedRange)
 		}
@@ -1781,6 +1786,22 @@ func detailContent(f report.Finding, width, selectedLink int, ruleTips, aiTips [
 	field("CVSS", severityStyle(f.Severity).Render(cvss))
 	if f.CVSSVector != "" {
 		field("Vector", detailVectorStyle.Render(f.CVSSVector))
+	}
+
+	if f.InKEV || f.EPSS > 0 {
+		write("\n")
+		write(detailSectionStyle.Render("Exploit intelligence"))
+		write("\n")
+		if f.InKEV {
+			du := ""
+			if f.KEVDueDate != "" {
+				du = " — remediate by " + f.KEVDueDate
+			}
+			field("CISA KEV", "⚡ confirmed exploited in the wild"+du)
+		}
+		if f.EPSS > 0 {
+			field("EPSS", fmt.Sprintf("%.2f — probability of exploitation in the next 30 days", f.EPSS))
+		}
 	}
 
 	if f.Description != "" {

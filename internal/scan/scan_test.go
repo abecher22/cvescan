@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/abecher22/cvescan/internal/extensions"
+	"github.com/abecher22/cvescan/internal/intel"
 	"github.com/abecher22/cvescan/internal/inventory"
 	"github.com/abecher22/cvescan/internal/nvd"
 	"github.com/abecher22/cvescan/internal/osv"
@@ -132,6 +133,87 @@ func TestExecuteRoutesLanguagePackagesToOSV(t *testing.T) {
 	}
 	if f.AffectedRange != "<2.28.1" {
 		t.Fatalf("affected range = %q, want <2.28.1", f.AffectedRange)
+	}
+}
+
+func TestExecuteEnrichesExploits(t *testing.T) {
+	// Findings come back annotated with the exploit intelligence: KEV
+	// membership (with the catalog's due date) and the EPSS score.
+	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
+		return outcome{findings: []report.Finding{
+			{App: tg.Name, CVEID: "CVE-2021-44228", Severity: "CRITICAL", Score: 9.8},
+			{App: tg.Name, CVEID: "CVE-2020-9999", Severity: "HIGH", Score: 7.5},
+		}}, nil
+	})
+
+	var asked []string
+	old := intelLookup
+	intelLookup = func(_ context.Context, _ bool, _ time.Duration, cveIDs []string) intel.Lookup {
+		asked = cveIDs
+		return intel.Lookup{ByCVE: map[string]intel.Enrichment{
+			"CVE-2021-44228": {InKEV: true, KEVDueDate: "2026-12-25", EPSS: 0.87},
+			"CVE-2020-9999":  {EPSS: 0.12},
+		}}
+	}
+	t.Cleanup(func() { intelLookup = old })
+
+	result, err := Execute(context.Background(), Options{
+		Inventory:    &inventory.Bundle{Apps: []inventory.App{{Name: "Log4j", Version: "2.14", Path: "/Applications/Log4j.app"}}},
+		NoOS:         true,
+		NoExtensions: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 2 || asked[0] != "CVE-2021-44228" || asked[1] != "CVE-2020-9999" {
+		t.Fatalf("looked up %v, want both CVE IDs once each", asked)
+	}
+	byID := map[string]report.Finding{}
+	for _, f := range result.Findings {
+		byID[f.CVEID] = f
+	}
+	if f := byID["CVE-2021-44228"]; !f.InKEV || f.KEVDueDate != "2026-12-25" || f.EPSS != 0.87 {
+		t.Fatalf("CVE-2021-44228 = %+v, want KEV member with EPSS", f)
+	}
+	if f := byID["CVE-2020-9999"]; f.InKEV || f.EPSS != 0.12 {
+		t.Fatalf("CVE-2020-9999 = %+v, want EPSS-only enrichment", f)
+	}
+}
+
+func TestExecuteEnrichFailuresAreNotes(t *testing.T) {
+	// A source that cannot be reached is a warning, not a failed run: the
+	// findings stand, unannotated.
+	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
+		return outcome{findings: []report.Finding{
+			{App: tg.Name, CVEID: "CVE-2021-44228", Severity: "CRITICAL", Score: 9.8},
+		}}, nil
+	})
+	old := intelLookup
+	intelLookup = func(context.Context, bool, time.Duration, []string) intel.Lookup {
+		return intel.Lookup{KEVErr: fmt.Errorf("request failed after 3 attempts"),
+			EPSSErr: fmt.Errorf("HTTP 503")}
+	}
+	t.Cleanup(func() { intelLookup = old })
+
+	var notes []string
+	result, err := Execute(context.Background(), Options{
+		Inventory:    &inventory.Bundle{Apps: []inventory.App{{Name: "Log4j", Version: "2.14", Path: "/Applications/Log4j.app"}}},
+		NoOS:         true,
+		NoExtensions: true,
+	}, func(e Event) {
+		if e.Kind == EvNote {
+			notes = append(notes, e.Text)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Findings) != 1 || result.Findings[0].InKEV {
+		t.Fatalf("findings = %+v, want the unenriched finding", result.Findings)
+	}
+	joined := strings.Join(notes, "\n")
+	if !strings.Contains(joined, "CISA KEV") || !strings.Contains(joined, "EPSS") {
+		t.Fatalf("notes = %v, want warnings for both sources", notes)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/abecher22/cvescan/internal/extensions"
 	"github.com/abecher22/cvescan/internal/identity"
+	"github.com/abecher22/cvescan/internal/intel"
 	"github.com/abecher22/cvescan/internal/inventory"
 	"github.com/abecher22/cvescan/internal/match"
 	"github.com/abecher22/cvescan/internal/nvd"
@@ -260,6 +261,13 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		runOSVPass(ctx, osvTargets, osv.NewClient(opts.Refresh, opts.Timeout), result, emit)
 	}
 
+	// Exploit intelligence: KEV membership and EPSS scores ride along on
+	// the findings. Best-effort — a source that cannot be reached leaves
+	// the findings unannotated.
+	if len(result.Findings) > 0 && ctx.Err() == nil {
+		enrichExploits(ctx, result, opts, emit)
+	}
+
 	// The pool finishes targets in completion order; sorting the skipped
 	// names keeps --json and verbose output deterministic run to run.
 	sort.SliceStable(result.Skipped, func(i, j int) bool {
@@ -381,6 +389,61 @@ func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Cont
 
 	if ctx.Err() != nil && finished < len(targets) {
 		emit(Event{Kind: EvNote, Text: "interrupted — reporting what was scanned so far"})
+	}
+}
+
+// intelLookup is the exploit-intelligence step: it fetches the CISA KEV
+// catalog and the EPSS scores of the named CVEs. It is a var so tests can
+// stub it without touching the network.
+var intelLookup = func(ctx context.Context, refresh bool, timeout time.Duration, cveIDs []string) intel.Lookup {
+	return intel.NewClient(refresh, timeout).Lookup(ctx, cveIDs)
+}
+
+// enrichExploits annotates the findings with exploit intelligence: KEV
+// membership and EPSS scores, one lookup for the whole result. It is
+// best-effort — a source that fails is reported as a note and the findings
+// keep whatever the other source answered.
+func enrichExploits(ctx context.Context, result *report.Result, opts Options, emit func(Event)) {
+	ids := make([]string, 0, len(result.Findings))
+	seen := make(map[string]bool, len(result.Findings))
+	for _, f := range result.Findings {
+		// Only CVE IDs name catalog entries; an OSV record without a CVE
+		// alias (a GHSA ID) has neither KEV membership nor an EPSS score.
+		if strings.HasPrefix(f.CVEID, "CVE-") && !seen[f.CVEID] {
+			seen[f.CVEID] = true
+			ids = append(ids, f.CVEID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+
+	emit(Event{Kind: EvPhase,
+		Text: fmt.Sprintf("Checking exploit intelligence (CISA KEV · EPSS) for %d CVE(s)…", len(ids))})
+	lookup := intelLookup(ctx, opts.Refresh, opts.Timeout, ids)
+	if lookup.KEVErr != nil {
+		emit(Event{Kind: EvNote, Text: fmt.Sprintf("warning: could not check the CISA KEV catalog: %v", lookup.KEVErr)})
+	}
+	if lookup.EPSSErr != nil {
+		emit(Event{Kind: EvNote, Text: fmt.Sprintf("warning: could not fetch EPSS scores: %v", lookup.EPSSErr)})
+	}
+
+	kevCount := 0
+	for i := range result.Findings {
+		f := &result.Findings[i]
+		e, ok := lookup.ByCVE[f.CVEID]
+		if !ok {
+			continue
+		}
+		f.InKEV = e.InKEV
+		f.KEVDueDate = e.KEVDueDate
+		f.EPSS = e.EPSS
+		if e.InKEV {
+			kevCount++
+		}
+	}
+	if kevCount > 0 {
+		emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: %d finding(s) are in the CISA KEV catalog — known exploited in the wild", kevCount)})
 	}
 }
 

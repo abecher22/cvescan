@@ -222,6 +222,57 @@ func TestSarifFingerprintsAreStableAndDistinct(t *testing.T) {
 	}
 }
 
+func TestSarifCarriesExploitIntelligence(t *testing.T) {
+	// Enriched findings carry KEV membership and the EPSS probability as
+	// properties; unenriched ones carry neither.
+	r := &Result{Findings: []Finding{
+		{App: "log4j", CVEID: "CVE-2021-44228", Severity: "CRITICAL", Score: 9.8,
+			InKEV: true, KEVDueDate: "2026-12-25", EPSS: 0.87},
+		{App: "Safari", CVEID: "CVE-2", Severity: "LOW", Score: 3.1},
+	}}
+	r.Summarize()
+	var buf bytes.Buffer
+	if err := WriteSARIF(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Runs []struct {
+			Results []struct {
+				RuleID     string `json:"ruleId"`
+				Properties struct {
+					KEV        *bool   `json:"kev"`
+					KEVDueDate string  `json:"kevDueDate"`
+					EPSS       float64 `json:"epss"`
+				} `json:"properties"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, res := range doc.Runs[0].Results {
+		switch res.RuleID {
+		case "CVE-2021-44228":
+			if res.Properties.KEV == nil || !*res.Properties.KEV {
+				t.Errorf("kev = %v, want true", res.Properties.KEV)
+			}
+			if res.Properties.KEVDueDate != "2026-12-25" {
+				t.Errorf("kevDueDate = %q", res.Properties.KEVDueDate)
+			}
+			if res.Properties.EPSS != 0.87 {
+				t.Errorf("epss = %v, want 0.87", res.Properties.EPSS)
+			}
+		case "CVE-2":
+			if res.Properties.KEV != nil {
+				t.Errorf("unenriched finding carries kev = %v", *res.Properties.KEV)
+			}
+			if res.Properties.EPSS != 0 {
+				t.Errorf("unenriched finding carries epss = %v", res.Properties.EPSS)
+			}
+		}
+	}
+}
+
 func TestSarifReportsScanErrorsAsNotifications(t *testing.T) {
 	r := &Result{
 		Findings: []Finding{sarifFinding("Safari", "26.1", "CVE-1", "HIGH", 8.0)},
