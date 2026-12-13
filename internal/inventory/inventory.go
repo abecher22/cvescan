@@ -11,8 +11,9 @@ import (
 )
 
 // App is one installed piece of software: an application bundle (a
-// system_profiler entry or one found on disk), a Homebrew formula, or a
-// package of the distro package manager (dpkg, rpm, pacman).
+// system_profiler entry or one found on disk), a Homebrew formula, a
+// package of the distro package manager (dpkg, rpm, pacman), or a snap or
+// flatpak application.
 type App struct {
 	Name    string
 	Version string
@@ -25,16 +26,17 @@ type App struct {
 // are narrowed by installation path.
 func managedSource(source string) bool {
 	switch source {
-	case "homebrew", "dpkg", "rpm", "pacman":
+	case "homebrew", "dpkg", "rpm", "pacman", "snap", "flatpak":
 		return true
 	}
 	return false
 }
 
 // ListApplications returns the installed software of this platform, sorted
-// by name: the application bundles a Mac's system knows about, or the
-// packages of the distro's package manager on Linux. No deduplication is
-// performed; use SelectScanTargets for that.
+// by name: the application bundles a Mac's system knows about, or — on
+// Linux — the packages of the distro's package manager plus any snap and
+// flatpak applications. No deduplication is performed; use SelectScanTargets
+// for that.
 func ListApplications(ctx context.Context) ([]App, error) {
 	switch runtime.GOOS {
 	case "darwin":

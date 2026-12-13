@@ -309,13 +309,21 @@ distro's package manager — whichever of these is installed, in this order:
 - **Fedora, RHEL, openSUSE** (and derivatives): `rpm -qa`.
 - **Arch** (and derivatives): `pacman -Q`.
 
+Sandboxed installs are enumerated in addition to the package manager, so
+snap- and flatpak-installed applications are scanned too: `snap list` for
+snaps, and `flatpak list --app --columns=name,version` for flatpak apps.
+They join the package list rather than replacing it, and a sandbox tool that
+is present but fails to answer simply contributes nothing.
+
 It is the same best-effort, no-root approach as everywhere else:
 
 - Packaged versions are reduced to the upstream form NVD CPE ranges are
   written against: dpkg's `[epoch:]upstream[-revision]` and Arch's
   `[epoch:]pkgver-pkgrel` lose their epoch and packaging revision
   (`3.0.13-0ubuntu3.1` is reported as `3.0.13`); rpm's version field is
-  already upstream. The same reduction Homebrew formulae get.
+  already upstream. The same reduction Homebrew formulae get, and snaps
+  shed their numeric packaging revision (`138.0.4-1` is reported as
+  `138.0.4`).
 - Every installed package is a scan target — on Linux the package database
   *is* the inventory. Narrow a run with `--apps`.
 - The OS version comes from `/etc/os-release` (`Ubuntu 24.04.3 LTS`).
@@ -324,9 +332,9 @@ It is the same best-effort, no-root approach as everywhere else:
   (`6.8.0-52-generic` is matched as `6.8.0`).
 - Linuxbrew works like on a Mac: formulae under the brew prefix are
   enumerated and scanned too.
-
-Not covered yet: snap- and flatpak-installed applications, and the
-clipboard/open helpers in the TUI.
+- The TUI's helpers work on Linux too: reference links open with
+  `xdg-open`, and yanking a CVE copies it with `wl-copy`, `xclip`, or
+  `xsel` — whichever the session provides.
 
 ## TUI
 

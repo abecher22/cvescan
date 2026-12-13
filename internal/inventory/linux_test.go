@@ -313,3 +313,133 @@ func TestKernelVersionLinuxMissing(t *testing.T) {
 		t.Fatal("missing uname should error")
 	}
 }
+
+func TestParseSnapList(t *testing.T) {
+	out := "Name                       Version       Rev    Tracking        Publisher   Notes\n" +
+		"bare                       1.0           5      latest/stable   canonical✓  base\n" +
+		"firefox                    138.0.4-1     6198   latest/stable/…  mozilla✓    -\n" +
+		"weird                      3.0.6-rc1     10     latest/stable   example✓    -\n" +
+		"orphan\n"
+	apps := parseSnapList(out)
+	if len(apps) != 3 {
+		t.Fatalf("got %d apps, want 3 (header and orphan line skipped): %+v", len(apps), apps)
+	}
+	// The snapd packaging revision is dropped from the version.
+	if apps[0].Name != "bare" || apps[0].Version != "1.0" || apps[0].Source != "snap" {
+		t.Fatalf("bare = %+v, want bare 1.0 (snap)", apps[0])
+	}
+	if apps[1].Name != "firefox" || apps[1].Version != "138.0.4" {
+		t.Fatalf("firefox = %+v, want firefox 138.0.4", apps[1])
+	}
+	// A version whose hyphenated suffix is not purely numeric survives.
+	if apps[2].Name != "weird" || apps[2].Version != "3.0.6-rc1" {
+		t.Fatalf("weird = %+v, want weird 3.0.6-rc1", apps[2])
+	}
+}
+
+func TestSnapUpstreamVersion(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"138.0.4-1", "138.0.4"},   // snapd packaging revision dropped
+		{"3.0.6", "3.0.6"},         // no revision
+		{"3.0.6-rc1", "3.0.6-rc1"}, // genuine hyphen in the upstream version
+		{"0+git.22198be", "0+git.22198be"},
+		{"20231129-2", "20231129"},
+		{"1.0-", "1.0-"}, // empty suffix is not a revision
+	}
+	for _, tc := range cases {
+		if got := snapUpstreamVersion(tc.in); got != tc.want {
+			t.Errorf("snapUpstreamVersion(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestListApplicationsSnap(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeBin(t, dir, "snap", "Name Version Rev Tracking Publisher Notes\n"+
+		"firefox 138.0.4-1 6198 latest/stable mozilla✓ -\n")
+	t.Setenv("PATH", dir)
+
+	apps, err := listApplicationsSnap(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != 1 || apps[0].Name != "firefox" || apps[0].Version != "138.0.4" ||
+		apps[0].Source != "snap" {
+		t.Fatalf("unexpected apps: %+v", apps)
+	}
+}
+
+func TestParseFlatpakList(t *testing.T) {
+	out := "Name           Version\n" +
+		"Firefox      133.0\n" +
+		"GNU Debugger 14.2\n" +
+		"orphan\n"
+	apps := parseFlatpakList(out)
+	if len(apps) != 2 {
+		t.Fatalf("got %d apps, want 2 (header and orphan line skipped): %+v", len(apps), apps)
+	}
+	// The version is the last field; a multi-word name survives.
+	if apps[0].Name != "Firefox" || apps[0].Version != "133.0" || apps[0].Source != "flatpak" {
+		t.Fatalf("Firefox = %+v, want Firefox 133.0 (flatpak)", apps[0])
+	}
+	if apps[1].Name != "GNU Debugger" || apps[1].Version != "14.2" {
+		t.Fatalf("GNU Debugger = %+v, want GNU Debugger 14.2", apps[1])
+	}
+}
+
+func TestListApplicationsFlatpak(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeBin(t, dir, "flatpak", "Name Version\nFirefox 133.0\n")
+	t.Setenv("PATH", dir)
+
+	apps, err := listApplicationsFlatpak(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != 1 || apps[0].Name != "Firefox" || apps[0].Version != "133.0" ||
+		apps[0].Source != "flatpak" {
+		t.Fatalf("unexpected apps: %+v", apps)
+	}
+}
+
+func TestListApplicationsLinuxAddsSandboxedApps(t *testing.T) {
+	// snap and flatpak installs join the distro packages rather than
+	// replacing them; the combined list is sorted by name.
+	dir := t.TempDir()
+	writeFakeBin(t, dir, "dpkg-query", "openssl\t3.0.13-0ubuntu3.1\tinstalled\n")
+	writeFakeBin(t, dir, "snap", "Name Version Rev Tracking Publisher Notes\n"+
+		"spotify 1.2.26-5 100 latest/stable spotify✓ -\n")
+	writeFakeBin(t, dir, "flatpak", "Name Version\nFirefox 133.0\n")
+	t.Setenv("PATH", dir)
+
+	apps, err := listApplicationsLinux(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != 3 {
+		t.Fatalf("got %d apps, want 3: %+v", len(apps), apps)
+	}
+	if apps[0].Name != "Firefox" || apps[1].Name != "openssl" || apps[2].Name != "spotify" {
+		t.Fatalf("unexpected ordering: %+v", apps)
+	}
+	if apps[0].Source != "flatpak" || apps[1].Source != "dpkg" || apps[2].Source != "snap" {
+		t.Fatalf("unexpected sources: %+v", apps)
+	}
+}
+
+func TestListApplicationsLinuxSandboxedOnly(t *testing.T) {
+	// No distro package manager, but snap exists: its apps are the
+	// inventory instead of an error.
+	dir := t.TempDir()
+	writeFakeBin(t, dir, "snap", "Name Version Rev Tracking Publisher Notes\n"+
+		"firefox 138.0.4-1 6198 latest/stable mozilla✓ -\n")
+	t.Setenv("PATH", dir)
+
+	apps, err := listApplicationsLinux(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != 1 || apps[0].Source != "snap" || apps[0].Version != "138.0.4" {
+		t.Fatalf("unexpected apps: %+v", apps)
+	}
+}

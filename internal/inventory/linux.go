@@ -21,9 +21,16 @@ import (
 	"cvescan/internal/version"
 )
 
-// listApplicationsLinux enumerates the installed packages of whichever
-// package manager the system uses, in the order dpkg, rpm, pacman.
+// listApplicationsLinux enumerates the installed software of the system:
+// the packages of the distro package manager (dpkg, rpm, pacman — whichever
+// the system has), plus any snap and flatpak applications, which live
+// outside the distro database and are enumerated in addition to it.
 func listApplicationsLinux(ctx context.Context) ([]App, error) {
+	var (
+		apps      []App
+		distroErr error
+		hasDistro bool
+	)
 	managers := []struct {
 		bin  string
 		list func(context.Context) ([]App, error)
@@ -34,10 +41,42 @@ func listApplicationsLinux(ctx context.Context) ([]App, error) {
 	}
 	for _, m := range managers {
 		if _, err := exec.LookPath(m.bin); err == nil {
-			return m.list(ctx)
+			hasDistro = true
+			apps, distroErr = m.list(ctx)
+			break
 		}
 	}
-	return nil, fmt.Errorf("no supported package manager found (dpkg, rpm, or pacman)")
+
+	// Snap and flatpak installs are best-effort: a manager that is present
+	// but fails to answer simply contributes nothing.
+	sandboxed := []struct {
+		bin  string
+		list func(context.Context) ([]App, error)
+	}{
+		{"snap", listApplicationsSnap},
+		{"flatpak", listApplicationsFlatpak},
+	}
+	for _, s := range sandboxed {
+		if _, err := exec.LookPath(s.bin); err != nil {
+			continue
+		}
+		extra, err := s.list(ctx)
+		if err != nil {
+			continue
+		}
+		apps = append(apps, extra...)
+	}
+
+	if distroErr != nil {
+		return nil, distroErr
+	}
+	if !hasDistro && len(apps) == 0 {
+		return nil, fmt.Errorf("no supported package manager found (dpkg, rpm, pacman, snap, or flatpak)")
+	}
+	sort.Slice(apps, func(i, j int) bool {
+		return strings.ToLower(apps[i].Name) < strings.ToLower(apps[j].Name)
+	})
+	return apps, nil
 }
 
 // listApplicationsDpkg returns every installed package of the dpkg database
@@ -212,6 +251,121 @@ func pacmanUpstreamVersion(v string) string {
 		v = v[:i]
 	}
 	return v
+}
+
+// listApplicationsSnap returns the installed snaps. "snap list" prints one
+// line per snap — "Name Version Rev Tracking Publisher Notes" — and snap
+// names cannot contain spaces, so splitting the line on whitespace is safe.
+func listApplicationsSnap(ctx context.Context) ([]App, error) {
+	cmd := exec.CommandContext(ctx, "snap", "list")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("snap list failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	apps := parseSnapList(string(out))
+	sort.Slice(apps, func(i, j int) bool {
+		return strings.ToLower(apps[i].Name) < strings.ToLower(apps[j].Name)
+	})
+	return apps, nil
+}
+
+// parseSnapList parses the output of "snap list", keeping one entry per
+// snap. The header line is skipped; the version is reduced to the upstream
+// form snapd's packaging revision allows.
+func parseSnapList(out string) []App {
+	var apps []App
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name, ver := fields[0], fields[1]
+		if name == "" || name == "Name" {
+			continue // the header line
+		}
+		apps = append(apps, App{
+			Name:    name,
+			Version: version.Normalize(snapUpstreamVersion(ver)),
+			Source:  "snap",
+		})
+	}
+	return apps
+}
+
+// snapUpstreamVersion reduces a snap version to the upstream form NVD CPE
+// ranges are written against. snapd appends a numeric packaging revision
+// after a hyphen ("138.0.4-1"); the suffix is dropped when it is purely
+// numeric, so a version that genuinely contains a hyphen ("3.0.6-rc1")
+// survives.
+func snapUpstreamVersion(v string) string {
+	i := strings.LastIndexByte(v, '-')
+	if i < 0 {
+		return v
+	}
+	suffix := v[i+1:]
+	if suffix == "" || !isAllDigits(suffix) {
+		return v
+	}
+	return v[:i]
+}
+
+// isAllDigits reports whether s is non-empty and made entirely of digits.
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// listApplicationsFlatpak returns the installed flatpak applications. The
+// query asks flatpak for exactly two columns — name and version — which
+// flatpak (1.2 and newer) renders one line per application. An older
+// flatpak that rejects the option simply fails, and the scan proceeds
+// without flatpak.
+func listApplicationsFlatpak(ctx context.Context) ([]App, error) {
+	cmd := exec.CommandContext(ctx, "flatpak", "list", "--app", "--columns=name,version")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("flatpak list failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	apps := parseFlatpakList(string(out))
+	sort.Slice(apps, func(i, j int) bool {
+		return strings.ToLower(apps[i].Name) < strings.ToLower(apps[j].Name)
+	})
+	return apps, nil
+}
+
+// parseFlatpakList parses the two-column output of
+// "flatpak list --app --columns=name,version". The version is the last
+// field of each line and application names may contain spaces, so the name
+// is everything before it. The header line is skipped.
+func parseFlatpakList(out string) []App {
+	var apps []App
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.Join(fields[:len(fields)-1], " ")
+		if name == "Name" {
+			continue // the header line
+		}
+		apps = append(apps, App{
+			Name:    name,
+			Version: version.Normalize(fields[len(fields)-1]),
+			Source:  "flatpak",
+		})
+	}
+	return apps
 }
 
 // osVersionLinux returns the distribution's human-readable name and version

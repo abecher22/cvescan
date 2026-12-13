@@ -14,12 +14,10 @@ package tui
 // software screen, R to rescan, ? for help, q to quit.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os/exec"
 	"slices"
 	"sort"
 	"strings"
@@ -76,10 +74,8 @@ var (
 )
 
 // openURL launches url in the default browser. It is a package var so tests
-// can stub it.
-var openURL = func(url string) error {
-	return exec.Command("open", url).Start()
-}
+// can stub it; the platform implementation lives in host_*.go.
+var openURL = openSystemURL
 
 // aiClient is the remediation AI client (xAI, Claude, or OpenCode).
 // Tests may replace it.
@@ -1157,13 +1153,6 @@ func (m tuiModel) yankSelected() (tea.Model, tea.Cmd) {
 		m.note = fmt.Sprintf("yanked %s to clipboard", f.CVEID)
 	}
 	return m, nil
-}
-
-// copyToClipboard copies data with pbcopy.
-func copyToClipboard(data []byte) error {
-	cmd := exec.Command("pbcopy")
-	cmd.Stdin = bytes.NewReader(data)
-	return cmd.Run()
 }
 
 // ---------------------------------------------------------------------------
