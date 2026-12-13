@@ -51,6 +51,7 @@ func main() {
 	flag.BoolVar(&opts.TUI, "tui", false, "open the interactive TUI (the default when stdout is a terminal)")
 	flag.BoolVar(&opts.NoTUI, "no-tui", false, "print the table instead of opening the TUI")
 	flag.StringVar(&opts.Load, "load", "", "load a saved --json scan result instead of scanning")
+	flag.StringVar(&opts.Diff, "diff", "", "compare against a saved --json scan result and report what changed")
 	flag.StringVar(&opts.AppsFilter, "apps", "", "comma-separated terms; only scan apps whose name contains one of them")
 	flag.StringVar(&opts.FailOn, "fail-on", "", "exit non-zero when a finding reaches this severity (critical, high, medium, low)")
 	flag.StringVar(&opts.APIKey, "api-key", os.Getenv("NVD_API_KEY"), "NVD API key (defaults to $NVD_API_KEY)")
@@ -81,6 +82,12 @@ func run(ctx context.Context, opts scan.Options) error {
 		return err
 	}
 
+	// --diff reports headlessly; when the run would have opened the TUI,
+	// say on stderr why it did not.
+	if opts.Diff != "" && !opts.JSONOut && !opts.NoTUI && (opts.TUI || ui.StdoutIsTerminal()) {
+		fmt.Fprintln(os.Stderr, "note: --diff reports headlessly; the TUI is skipped")
+	}
+
 	if scan.UseTUI(opts, ui.StdoutIsTerminal()) {
 		var initial *report.Result
 		if opts.Load != "" {
@@ -102,6 +109,9 @@ func run(ctx context.Context, opts scan.Options) error {
 		if err != nil {
 			return err
 		}
+		if err := attachDiff(result, opts); err != nil {
+			return err
+		}
 		if opts.JSONOut {
 			if err := report.WriteJSON(os.Stdout, result, opts.Verbose); err != nil {
 				return err
@@ -119,6 +129,9 @@ func run(ctx context.Context, opts scan.Options) error {
 	if err != nil {
 		return err
 	}
+	if err := attachDiff(result, opts); err != nil {
+		return err
+	}
 
 	if opts.JSONOut {
 		if err := report.WriteJSON(os.Stdout, result, opts.Verbose); err != nil {
@@ -128,6 +141,25 @@ func run(ctx context.Context, opts scan.Options) error {
 		report.WriteTable(os.Stdout, result, opts.Verbose)
 	}
 	return failOnExit(result, opts.FailOn)
+}
+
+// attachDiff loads the previous scan named by --diff and attaches the
+// comparison to the result. It is a no-op when --diff was not given.
+func attachDiff(result *report.Result, opts scan.Options) error {
+	if opts.Diff == "" || result == nil {
+		return nil
+	}
+	previous, err := report.Load(opts.Diff)
+	if err != nil {
+		return err
+	}
+	d := report.Compare(previous, result)
+	d.PreviousFile = opts.Diff
+	if !previous.ScanTime.IsZero() {
+		d.PreviousScanTime = &previous.ScanTime
+	}
+	result.Diff = d
+	return nil
 }
 
 // validateFailOn rejects --fail-on values that are not a severity band.

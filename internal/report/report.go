@@ -50,6 +50,11 @@ type Result struct {
 	Summary           map[string]int `json:"summary,omitempty"`
 	Risk              RiskAssessment `json:"risk"`
 	Skipped           []string       `json:"skippedApps,omitempty"`
+	// Diff is set when the run compared this scan against a previous one
+	// (--diff). It is omitted otherwise, and is not carried over when a
+	// saved result is loaded — the diff belongs to the run that computed
+	// it; --diff recomputes one.
+	Diff *Diff `json:"diff,omitempty"`
 }
 
 // UnmarshalJSON accepts the osVersion key and the macOSVersion key that
@@ -338,6 +343,9 @@ func WriteTable(w io.Writer, r *Result, verbose bool) {
 		}
 	}
 
+	// What changed since the previous scan, when one was compared against.
+	writeDiff(w, r.Diff)
+
 	// The overall risk score is the headline result, so it comes last.
 	fmt.Fprintf(w, "\nSYSTEM RISK SCORE: %.0f/100 (%s)\n", r.Risk.Score, r.Risk.Level)
 	if r.Risk.WorstCVE != "" {
@@ -389,6 +397,9 @@ func Load(path string) (*Result, error) {
 	if result.SchemaVersion == 0 {
 		result.SchemaVersion = SchemaVersion // written before schemaVersion existed
 	}
+	// A diff in the file described the run that saved it, not this one;
+	// --diff recomputes one against whatever runs now.
+	result.Diff = nil
 	SortFindings(result.Findings)
 	result.Summarize()
 	return &result, nil

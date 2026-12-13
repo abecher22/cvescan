@@ -33,9 +33,12 @@ type Options struct {
 	Load         string
 	AppsFilter   string
 	FailOn       string
-	APIKey       string
-	Timeout      time.Duration
-	Verbose      bool
+	// Diff names a saved --json result to compare this run against; the
+	// comparison is headless (the TUI does not open for a diff run).
+	Diff    string
+	APIKey  string
+	Timeout time.Duration
+	Verbose bool
 	// Inventory is a pre-enumerated picture of installed software (the TUI
 	// shares one startup pass between the scan and the software screen).
 	// When nil, Execute enumerates the inventory itself.
@@ -107,9 +110,10 @@ type Event struct {
 }
 
 // UseTUI reports whether the interactive TUI should open: by default on a
-// terminal, unless --json or --no-tui was given. --tui forces it.
+// terminal, unless --json, --no-tui, or --diff was given. --tui forces it.
+// A diff run is always headless: the comparison is a report, not a session.
 func UseTUI(opts Options, stdoutTTY bool) bool {
-	return !opts.JSONOut && !opts.NoTUI && (opts.TUI || stdoutTTY)
+	return !opts.JSONOut && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
 }
 
 // Execute performs the full scan, reporting progress through emit (a nil

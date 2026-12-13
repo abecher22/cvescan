@@ -95,6 +95,12 @@ func TestUseTUI(t *testing.T) {
 	if !UseTUI(Options{TUI: true}, false) {
 		t.Fatal("--tui forces TUI even without TTY")
 	}
+	if UseTUI(Options{Diff: "prev.json"}, true) {
+		t.Fatal("--diff disables TUI")
+	}
+	if UseTUI(Options{Diff: "prev.json", TUI: true}, false) {
+		t.Fatal("--diff disables TUI even when --tui forces it")
+	}
 }
 
 // stubScanTargets replaces the per-target scan with a canned outcome for

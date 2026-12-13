@@ -113,6 +113,9 @@ go build -o bin/cvescan ./cmd/cvescan
 # Open a previously saved --json result in the TUI, without scanning
 ./bin/cvescan --load results.json
 
+# Compare a scan against a previous saved result — what changed?
+./bin/cvescan --diff baseline.json
+
 # Exit non-zero (code 2) when anything HIGH or worse is found —
 # for cron jobs and CI gates
 ./bin/cvescan --json --fail-on high > results.json
@@ -134,12 +137,34 @@ is piped) it falls back to a per-app progress list.
 | `--tui` | auto | Open the interactive TUI (default when stdout is a terminal) |
 | `--no-tui` | off | Print the table instead of opening the TUI |
 | `--load` | — | Load a saved `--json` result instead of scanning |
+| `--diff` | — | Compare against a saved `--json` result and report what changed |
 | `--refresh` | off | Ignore cached NVD responses |
 | `--fail-on` | — | Exit non-zero when a finding reaches this severity: `critical`, `high`, `medium`, `low` |
 | `--api-key` | `$NVD_API_KEY` | NVD API key |
 | `--timeout` | 90s | Per-request HTTP timeout |
 | `--verbose` | off | Show skipped apps and the CPE each app resolved to |
 | `--version` | off | Print the cvescan version and exit |
+
+## Scan diffing
+
+`--diff FILE` compares the run against a previously saved `--json` result
+and reports what moved: findings that are **new**, findings that are
+**resolved**, and findings whose **severity or score changed**. It works
+with a fresh scan or with `--load` (which compares two saved files), and
+the comparison rides along in the output — a `Changes since …` section in
+the table, a `diff` object in `--json`:
+
+```sh
+# Save a baseline, then check back after updates
+./bin/cvescan --json > baseline.json
+# … a week later …
+./bin/cvescan --diff baseline.json          # table with the changes section
+./bin/cvescan --json --diff baseline.json   # machine-readable
+```
+
+A diff run is always headless — the TUI does not open — because the
+comparison is a report, not a session. Exit codes are unchanged:
+`--fail-on` still gates on the current findings.
 
 ## NVD API key (recommended)
 
