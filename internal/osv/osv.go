@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/abecher22/cvescan/internal/cache"
+	"github.com/abecher22/cvescan/internal/util"
 )
 
 const (
@@ -205,7 +206,7 @@ func (c *Client) get(ctx context.Context, req queryRequest) ([]byte, error) {
 		resp, err := c.http.Do(httpReq)
 		if err != nil {
 			lastErr = err
-			if serr := sleepCtx(ctx, c.backoff(attempt)); serr != nil {
+			if serr := util.SleepCtx(ctx, c.backoff(attempt)); serr != nil {
 				return nil, serr
 			}
 			continue
@@ -225,11 +226,11 @@ func (c *Client) get(ctx context.Context, req queryRequest) ([]byte, error) {
 			// OSV asks for reasonable use and retries transient
 			// hiccups; back off and try again.
 			lastErr = fmt.Errorf("OSV transient error (HTTP %d)", resp.StatusCode)
-			if serr := sleepCtx(ctx, c.backoff(attempt)); serr != nil {
+			if serr := util.SleepCtx(ctx, c.backoff(attempt)); serr != nil {
 				return nil, serr
 			}
 		default:
-			return nil, fmt.Errorf("OSV returned HTTP %d: %s", resp.StatusCode, truncate(string(data), 200))
+			return nil, fmt.Errorf("OSV returned HTTP %d: %s", resp.StatusCode, util.Truncate(string(data), 200))
 		}
 	}
 	return nil, fmt.Errorf("OSV request failed after %d attempts: %w", maxAttempts, lastErr)
@@ -239,26 +240,4 @@ func (c *Client) get(ctx context.Context, req queryRequest) ([]byte, error) {
 // apart, so transient hiccups clear without hammering the API.
 func (c *Client) backoff(attempt int) time.Duration {
 	return time.Duration(attempt+1) * c.retryBase
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return ctx.Err()
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-func truncate(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

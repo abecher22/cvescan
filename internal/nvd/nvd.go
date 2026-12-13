@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/abecher22/cvescan/internal/cache"
+	"github.com/abecher22/cvescan/internal/util"
 	"github.com/abecher22/cvescan/internal/version"
 )
 
@@ -159,23 +160,9 @@ func (l *rateLimiter) wait(ctx context.Context) error {
 		}
 		need := time.Duration((1 - l.tokens) / l.rate * float64(time.Second))
 		l.mu.Unlock()
-		if err := sleepCtx(ctx, need); err != nil {
+		if err := util.SleepCtx(ctx, need); err != nil {
 			return err
 		}
-	}
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return ctx.Err()
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
 	}
 }
 
@@ -232,7 +219,7 @@ func (c *Client) get(ctx context.Context, endpoint string, query url.Values, ttl
 		resp, err := c.http.Do(req)
 		if err != nil {
 			lastErr = err
-			if serr := sleepCtx(ctx, time.Duration(attempt+1)*10*time.Second); serr != nil {
+			if serr := util.SleepCtx(ctx, time.Duration(attempt+1)*10*time.Second); serr != nil {
 				return nil, serr
 			}
 			continue
@@ -256,16 +243,16 @@ func (c *Client) get(ctx context.Context, endpoint string, query url.Values, ttl
 			if c.apiKey != "" && attempt >= 2 {
 				return nil, fmt.Errorf("%w — the API key may be invalid or revoked; check NVD_API_KEY", lastErr)
 			}
-			if serr := sleepCtx(ctx, 35*time.Second); serr != nil {
+			if serr := util.SleepCtx(ctx, 35*time.Second); serr != nil {
 				return nil, serr
 			}
 		case resp.StatusCode >= 500:
 			lastErr = fmt.Errorf("NVD server error (HTTP %d)", resp.StatusCode)
-			if serr := sleepCtx(ctx, time.Duration(attempt+1)*10*time.Second); serr != nil {
+			if serr := util.SleepCtx(ctx, time.Duration(attempt+1)*10*time.Second); serr != nil {
 				return nil, serr
 			}
 		default:
-			return nil, fmt.Errorf("NVD returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 200))
+			return nil, fmt.Errorf("NVD returned HTTP %d: %s", resp.StatusCode, util.Truncate(string(body), 200))
 		}
 	}
 	return nil, fmt.Errorf("NVD request failed after %d attempts: %w", maxAttempts, lastErr)
@@ -637,12 +624,4 @@ func isVersionLike(s string) bool {
 		}
 	}
 	return true
-}
-
-func truncate(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

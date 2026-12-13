@@ -3,6 +3,8 @@ package osv
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/abecher22/cvescan/internal/severity"
 )
 
 // TestCVSS3BaseScore checks the formula against vectors whose base scores
@@ -54,23 +56,6 @@ func TestCVSS3BaseScoreRejectsGarbage(t *testing.T) {
 	}
 }
 
-func TestSeverityFromScore(t *testing.T) {
-	cases := []struct {
-		score float64
-		want  string
-	}{
-		{9.8, "CRITICAL"}, {9.0, "CRITICAL"},
-		{7.5, "HIGH"}, {7.0, "HIGH"},
-		{4.0, "MEDIUM"}, {3.9, "LOW"}, {0.1, "LOW"},
-		{0.0, "NONE"},
-	}
-	for _, c := range cases {
-		if got := severityFromScore(c.score); got != c.want {
-			t.Errorf("severityFromScore(%v) = %q, want %q", c.score, got, c.want)
-		}
-	}
-}
-
 func TestScoreInfoPrefersCVSSVector(t *testing.T) {
 	v := Vuln{
 		ID: "GHSA-test",
@@ -105,7 +90,7 @@ func TestScoreInfoFallsBackToLabel(t *testing.T) {
 	if info.Severity != "MEDIUM" || info.Score != 4.0 {
 		t.Fatalf("ScoreInfo = %+v, want MEDIUM scored at the band floor", info)
 	}
-	if severityFromScore(info.Score) != "MEDIUM" {
+	if severity.FromScore(info.Score) != "MEDIUM" {
 		t.Fatalf("band floor %v does not round-trip to its band", info.Score)
 	}
 

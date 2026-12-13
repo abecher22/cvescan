@@ -5,6 +5,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/abecher22/cvescan/internal/severity"
 )
 
 // ScoreInfo is the severity of an advisory as cvescan reports it: the CVSS
@@ -45,7 +47,7 @@ func (v Vuln) ScoreInfo() ScoreInfo {
 			if score, ok := CVSS3BaseScore(s.Score); ok {
 				return ScoreInfo{
 					Score:    score,
-					Severity: severityFromScore(score),
+					Severity: severity.FromScore(score),
 					Vector:   s.Score,
 					Version:  cvssVectorVersion(s.Score),
 				}
@@ -263,24 +265,6 @@ func cvssVectorVersion(vector string) string {
 	rest, _, _ := strings.Cut(strings.TrimSpace(vector), "/")
 	_, ver, _ := strings.Cut(rest, ":")
 	return ver
-}
-
-// severityFromScore derives the qualitative band of a base score. The bands
-// are the FIRST.org ones cvescan reports everywhere else: CRITICAL >= 9.0,
-// HIGH >= 7.0, MEDIUM >= 4.0, LOW > 0.
-func severityFromScore(s float64) string {
-	switch {
-	case s >= 9.0:
-		return "CRITICAL"
-	case s >= 7.0:
-		return "HIGH"
-	case s >= 4.0:
-		return "MEDIUM"
-	case s > 0:
-		return "LOW"
-	default:
-		return "NONE"
-	}
 }
 
 // ---------------------------------------------------------------------------

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/abecher22/cvescan/internal/util"
 	"github.com/abecher22/cvescan/internal/version"
 )
 
@@ -55,7 +56,7 @@ func sarifRuleFor(f Finding) sarifRule {
 		Properties: map[string]any{"tags": []string{"security"}},
 	}
 	if f.Description != "" {
-		rule.ShortDescription = sarifMessage{Text: truncate(f.Description, 120)}
+		rule.ShortDescription = sarifMessage{Text: util.TruncateWords(f.Description, 120)}
 		rule.FullDescription = &sarifMessage{Text: f.Description}
 	}
 	if f.Reference != "" {

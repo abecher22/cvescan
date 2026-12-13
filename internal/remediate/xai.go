@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/abecher22/cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/util"
 )
 
 const (
@@ -92,7 +93,7 @@ func (p *xaiProvider) Suggest(ctx context.Context, f report.Finding) ([]string, 
 		if er.Error != nil && er.Error.Message != "" {
 			return nil, fmt.Errorf("xAI HTTP %d: %s", resp.StatusCode, er.Error.Message)
 		}
-		return nil, fmt.Errorf("xAI HTTP %d: %s", resp.StatusCode, truncate(string(data), 200))
+		return nil, fmt.Errorf("xAI HTTP %d: %s", resp.StatusCode, util.Truncate(string(data), 200))
 	}
 
 	var out chatResponse

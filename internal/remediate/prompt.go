@@ -65,11 +65,3 @@ func parseTips(content string) []string {
 	}
 	return tips
 }
-
-func truncate(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
-}

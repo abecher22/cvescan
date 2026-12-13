@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/abecher22/cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/util"
 )
 
 // claudeProvider shells out to the Claude Code CLI (`claude -p`).
@@ -59,7 +60,7 @@ func (p *claudeProvider) Suggest(ctx context.Context, f report.Finding) ([]strin
 		if msg == "" {
 			msg = err.Error()
 		}
-		return nil, fmt.Errorf("claude: %s", truncate(msg, 300))
+		return nil, fmt.Errorf("claude: %s", util.Truncate(msg, 300))
 	}
 	tips := parseTips(stdout.String())
 	if len(tips) == 0 {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/abecher22/cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/util"
 )
 
 // opencodeProvider shells out to the OpenCode CLI (`opencode run`).
@@ -60,7 +61,7 @@ func (p *opencodeProvider) Suggest(ctx context.Context, f report.Finding) ([]str
 		if msg == "" {
 			msg = err.Error()
 		}
-		return nil, fmt.Errorf("opencode: %s", truncate(msg, 300))
+		return nil, fmt.Errorf("opencode: %s", util.Truncate(msg, 300))
 	}
 
 	text := parseOpenCodeJSON(stdout.Bytes())

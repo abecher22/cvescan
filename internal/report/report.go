@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/abecher22/cvescan/internal/nvd"
+	"github.com/abecher22/cvescan/internal/severity"
+	"github.com/abecher22/cvescan/internal/util"
 )
 
 // SchemaVersion identifies the --json output format. It is stamped on
@@ -150,35 +152,18 @@ func bestMetric(cve nvd.CVE) cvssInfo {
 				break
 			}
 		}
-		severity := strings.ToUpper(strings.TrimSpace(m.CVSSData.BaseSeverity))
-		if severity == "" {
-			severity = severityFromScore(m.CVSSData.BaseScore)
+		label := strings.ToUpper(strings.TrimSpace(m.CVSSData.BaseSeverity))
+		if label == "" {
+			label = severity.FromScore(m.CVSSData.BaseScore)
 		}
 		return cvssInfo{
 			Score:    m.CVSSData.BaseScore,
-			Severity: severity,
+			Severity: label,
 			Vector:   m.CVSSData.VectorString,
 			Version:  m.CVSSData.Version,
 		}
 	}
 	return cvssInfo{Severity: "NONE"}
-}
-
-// severityFromScore derives a severity label from a CVSS base score, used
-// when the data source omits one (e.g. CVSS 4.0).
-func severityFromScore(s float64) string {
-	switch {
-	case s >= 9.0:
-		return "CRITICAL"
-	case s >= 7.0:
-		return "HIGH"
-	case s >= 4.0:
-		return "MEDIUM"
-	case s > 0:
-		return "LOW"
-	default:
-		return "NONE"
-	}
 }
 
 func englishDescription(cve nvd.CVE) string {
@@ -200,30 +185,15 @@ func firstReference(cve nvd.CVE) string {
 	return cve.References[0].URL
 }
 
-func severityRank(s string) int {
-	switch strings.ToUpper(s) {
-	case "CRITICAL":
-		return 4
-	case "HIGH":
-		return 3
-	case "MEDIUM":
-		return 2
-	case "LOW":
-		return 1
-	default:
-		return 0
-	}
-}
-
 // SeverityAtLeast reports whether a severity label reaches the named band
 // (critical, high, medium, or low), matched case-insensitively. An unknown
 // band or an unranked severity (NONE, missing) never matches.
-func SeverityAtLeast(severity, band string) bool {
-	need := severityRank(strings.ToUpper(strings.TrimSpace(band)))
+func SeverityAtLeast(sev, band string) bool {
+	need := severity.Rank(strings.ToUpper(strings.TrimSpace(band)))
 	if need == 0 {
 		return false
 	}
-	return severityRank(severity) >= need
+	return severity.Rank(sev) >= need
 }
 
 // SortFindings orders findings by severity, then app name, then score, then
@@ -231,7 +201,7 @@ func SeverityAtLeast(severity, band string) bool {
 func SortFindings(findings []Finding) {
 	sort.SliceStable(findings, func(i, j int) bool {
 		a, b := findings[i], findings[j]
-		if ri, rj := severityRank(a.Severity), severityRank(b.Severity); ri != rj {
+		if ri, rj := severity.Rank(a.Severity), severity.Rank(b.Severity); ri != rj {
 			return ri > rj
 		}
 		if ai, bi := strings.ToLower(a.App), strings.ToLower(b.App); ai != bi {
@@ -281,7 +251,7 @@ func AssessRisk(findings []Finding) RiskAssessment {
 	}
 	return RiskAssessment{
 		Score:    score,
-		Level:    severityFromScore(worst.Score),
+		Level:    severity.FromScore(worst.Score),
 		WorstCVE: worst.CVEID,
 		WorstApp: worst.App,
 	}
@@ -318,7 +288,7 @@ func WriteTable(w io.Writer, r *Result, verbose bool) {
 			fmt.Fprintf(w, "%-8s  %5.1f  %-*s  %-*s  %-16s  %s\n",
 				f.Severity, f.Score, appW, f.App, verW, f.AppVersion, f.CVEID, f.AffectedRange)
 			if f.Description != "" {
-				fmt.Fprintf(w, "          %s\n", truncate(f.Description, 100))
+				fmt.Fprintf(w, "          %s\n", util.TruncateWords(f.Description, 100))
 			}
 		}
 	}
@@ -367,19 +337,6 @@ func WriteJSON(w io.Writer, r *Result, verbose bool) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(out)
-}
-
-func truncate(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= n {
-		return s
-	}
-	// Truncate at a word boundary when possible.
-	cut := strings.LastIndex(s[:n], " ")
-	if cut < n/2 {
-		cut = n
-	}
-	return strings.TrimSpace(s[:cut]) + "…"
 }
 
 // Load reads a scan result previously written with --json. Findings are
