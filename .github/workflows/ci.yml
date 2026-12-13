@@ -61,10 +61,10 @@ jobs:
         run: |
           go tool cover -func=coverage.out | tail -n 1
           # A floor, not a target: keep coverage from drifting down. The
-          # platform files (darwin.go, linux.go) compile everywhere, so the
-          # unreachable half costs a few points on each OS.
+          # platform inventory files carry build tags, so only the host
+          # platform's code is compiled and counted on each OS.
           total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $3); print $3}')
-          min=55
+          min=58
           if awk -v t="$total" -v m="$min" 'BEGIN {exit !(t+0 < m+0)}'; then
             echo "::error title=Coverage too low::${total}% is below the ${min}% floor"
             exit 1

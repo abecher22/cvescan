@@ -6,7 +6,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/report"
 )
 
 func introModel() tuiModel {

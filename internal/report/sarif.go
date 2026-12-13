@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 // sarifSchema is the SARIF 2.1.0 schema every consumer validates against.

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/report"
 )
 
 const (

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"cvescan/internal/extensions"
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/extensions"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 // The kinds of software the installed-software list covers.

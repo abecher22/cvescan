@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/report"
 )
 
 const cacheTTL = 7 * 24 * time.Hour

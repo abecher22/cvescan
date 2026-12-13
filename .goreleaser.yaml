@@ -24,7 +24,7 @@ builds:
       - arm64
     ldflags:
       - -s -w
-      - -X cvescan/internal/version.AppVersion={{ .Version }}
+      - -X github.com/abecher22/cvescan/internal/version.AppVersion={{ .Version }}
 
 archives:
   - id: cvescan

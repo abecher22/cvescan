@@ -19,7 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 // maxGoBinPackages caps how many `go install` binaries are inspected: each

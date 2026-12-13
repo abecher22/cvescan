@@ -1,3 +1,5 @@
+//go:build linux
+
 package inventory
 
 import (
@@ -206,7 +208,7 @@ func TestListApplicationsLinuxPicksPackageManager(t *testing.T) {
 	writeFakeBin(t, dir, "rpm", "openssl\t3.2.2\n")
 	t.Setenv("PATH", dir)
 
-	apps, err := listApplicationsLinux(context.Background())
+	apps, err := ListApplications(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +222,7 @@ func TestListApplicationsLinuxPicksPacman(t *testing.T) {
 	writeFakeBin(t, dir, "pacman", "openssl 3.2.2-1\n")
 	t.Setenv("PATH", dir)
 
-	apps, err := listApplicationsLinux(context.Background())
+	apps, err := ListApplications(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +234,7 @@ func TestListApplicationsLinuxPicksPacman(t *testing.T) {
 func TestListApplicationsLinuxNone(t *testing.T) {
 	// An empty PATH: no package manager at all.
 	t.Setenv("PATH", t.TempDir())
-	_, err := listApplicationsLinux(context.Background())
+	_, err := ListApplications(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "no supported package manager") {
 		t.Fatalf("missing package managers should error clearly, got: %v", err)
 	}
@@ -288,7 +290,7 @@ func TestKernelVersionLinux(t *testing.T) {
 	dir := t.TempDir()
 	writeFakeBin(t, dir, "uname", "6.8.0-52-generic\n")
 	t.Setenv("PATH", dir)
-	v, err := kernelVersionLinux(context.Background())
+	v, err := KernelVersion(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +303,7 @@ func TestKernelVersionLinuxEmpty(t *testing.T) {
 	dir := t.TempDir()
 	writeFakeBin(t, dir, "uname", "")
 	t.Setenv("PATH", dir)
-	if _, err := kernelVersionLinux(context.Background()); err == nil {
+	if _, err := KernelVersion(context.Background()); err == nil {
 		t.Fatal("an empty uname -r should error")
 	}
 }
@@ -309,7 +311,7 @@ func TestKernelVersionLinuxEmpty(t *testing.T) {
 func TestKernelVersionLinuxMissing(t *testing.T) {
 	// An empty PATH: uname is missing.
 	t.Setenv("PATH", t.TempDir())
-	if _, err := kernelVersionLinux(context.Background()); err == nil {
+	if _, err := KernelVersion(context.Background()); err == nil {
 		t.Fatal("missing uname should error")
 	}
 }
@@ -412,7 +414,7 @@ func TestListApplicationsLinuxAddsSandboxedApps(t *testing.T) {
 	writeFakeBin(t, dir, "flatpak", "Name Version\nFirefox 133.0\n")
 	t.Setenv("PATH", dir)
 
-	apps, err := listApplicationsLinux(context.Background())
+	apps, err := ListApplications(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +437,7 @@ func TestListApplicationsLinuxSandboxedOnly(t *testing.T) {
 		"firefox 138.0.4-1 6198 latest/stable mozilla✓ -\n")
 	t.Setenv("PATH", dir)
 
-	apps, err := listApplicationsLinux(context.Background())
+	apps, err := ListApplications(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

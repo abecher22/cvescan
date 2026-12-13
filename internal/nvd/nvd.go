@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"cvescan/internal/cache"
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/cache"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 const (

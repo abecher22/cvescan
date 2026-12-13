@@ -13,14 +13,14 @@ import (
 	"sync"
 	"time"
 
-	"cvescan/internal/extensions"
-	"cvescan/internal/identity"
-	"cvescan/internal/inventory"
-	"cvescan/internal/match"
-	"cvescan/internal/nvd"
-	"cvescan/internal/osv"
-	"cvescan/internal/report"
-	"cvescan/internal/ui"
+	"github.com/abecher22/cvescan/internal/extensions"
+	"github.com/abecher22/cvescan/internal/identity"
+	"github.com/abecher22/cvescan/internal/inventory"
+	"github.com/abecher22/cvescan/internal/match"
+	"github.com/abecher22/cvescan/internal/nvd"
+	"github.com/abecher22/cvescan/internal/osv"
+	"github.com/abecher22/cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/ui"
 )
 
 // Options holds CLI / scan configuration.

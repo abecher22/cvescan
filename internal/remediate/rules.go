@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/report"
 )
 
 // Disclaimer is always appended to rule-based tips so AI output (when used)

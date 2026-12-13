@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/report"
 )
 
 func TestRulesVersionBound(t *testing.T) {

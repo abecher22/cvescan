@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/report"
 )
 
 func TestSuggestRequiresAPIKey(t *testing.T) {

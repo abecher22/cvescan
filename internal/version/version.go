@@ -7,8 +7,9 @@ import (
 
 // AppVersion is the cvescan release version. The TUI header shows it in
 // small print, and --version prints it. Release builds stamp the git tag
-// in via -ldflags "-X cvescan/internal/version.AppVersion=<version>";
-// the default is what a plain development build reports.
+// in via -ldflags "-X <module>/internal/version.AppVersion=<version>" (the
+// module is github.com/abecher22/cvescan); the default is what a plain
+// development build reports.
 var AppVersion = "0.1.0-dev"
 
 // Normalize strips leading non-numeric junk that system_profiler sometimes

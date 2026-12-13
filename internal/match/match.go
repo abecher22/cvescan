@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"cvescan/internal/nvd"
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/nvd"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 // ProductTarget identifies a product within the CPE namespace, e.g. the

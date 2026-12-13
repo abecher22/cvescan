@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 // Browser extensions live inside the browsers themselves rather than in

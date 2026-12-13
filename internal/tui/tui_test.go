@@ -12,12 +12,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	"cvescan/internal/inventory"
-	"cvescan/internal/nvd"
-	"cvescan/internal/remediate"
-	"cvescan/internal/report"
-	"cvescan/internal/scan"
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/inventory"
+	"github.com/abecher22/cvescan/internal/nvd"
+	"github.com/abecher22/cvescan/internal/remediate"
+	"github.com/abecher22/cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/scan"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 func sampleFindings() []report.Finding {

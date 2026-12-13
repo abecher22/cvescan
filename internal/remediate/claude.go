@@ -7,7 +7,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/report"
 )
 
 // claudeProvider shells out to the Claude Code CLI (`claude -p`).

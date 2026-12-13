@@ -3,7 +3,7 @@
 # Version stamped into the binary. Release builds get it from the git tag
 # via GoReleaser; dev builds fall back to the git description.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS := -s -w -X cvescan/internal/version.AppVersion=$(VERSION)
+LDFLAGS := -s -w -X github.com/abecher22/cvescan/internal/version.AppVersion=$(VERSION)
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/cvescan ./cmd/cvescan

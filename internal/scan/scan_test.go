@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"cvescan/internal/extensions"
-	"cvescan/internal/inventory"
-	"cvescan/internal/nvd"
-	"cvescan/internal/osv"
-	"cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/extensions"
+	"github.com/abecher22/cvescan/internal/inventory"
+	"github.com/abecher22/cvescan/internal/nvd"
+	"github.com/abecher22/cvescan/internal/osv"
+	"github.com/abecher22/cvescan/internal/report"
 )
 
 func TestBuildTargetsLanguagePackageEcosystem(t *testing.T) {

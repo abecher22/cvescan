@@ -11,7 +11,9 @@
 // Results open in an interactive k9s-style TUI by default; --no-tui (or a
 // piped stdout) prints the plain table, --json prints machine-readable
 // output, and --sarif prints SARIF 2.1.0 for code scanning platforms. The
-// TUI can also open a saved --json result (--load).
+// TUI can also open a saved --json result (--load). Every fresh scan is
+// saved to an on-disk scan history, which --diff last and --load last use
+// as the previous scan without any baseline bookkeeping.
 package main
 
 import (
@@ -25,11 +27,12 @@ import (
 	"syscall"
 	"time"
 
-	"cvescan/internal/report"
-	"cvescan/internal/scan"
-	"cvescan/internal/tui"
-	"cvescan/internal/ui"
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/history"
+	"github.com/abecher22/cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/scan"
+	"github.com/abecher22/cvescan/internal/tui"
+	"github.com/abecher22/cvescan/internal/ui"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 // exitFailOn is the exit code for a scan that reached the --fail-on
@@ -44,6 +47,7 @@ var errFailOnThreshold = errors.New("--fail-on threshold reached")
 func main() {
 	var opts scan.Options
 	var showVersion bool
+	var noHistory bool
 	flag.BoolVar(&opts.JSONOut, "json", false, "print results as JSON")
 	flag.BoolVar(&opts.SARIFOut, "sarif", false, "print results as SARIF 2.1.0 (for code scanning platforms)")
 	flag.BoolVar(&opts.Refresh, "refresh", false, "ignore cached NVD responses and re-fetch")
@@ -52,8 +56,9 @@ func main() {
 	flag.BoolVar(&opts.NoExtensions, "no-extensions", false, "skip browser extension scanning")
 	flag.BoolVar(&opts.TUI, "tui", false, "open the interactive TUI (the default when stdout is a terminal)")
 	flag.BoolVar(&opts.NoTUI, "no-tui", false, "print the table instead of opening the TUI")
-	flag.StringVar(&opts.Load, "load", "", "load a saved --json scan result instead of scanning")
-	flag.StringVar(&opts.Diff, "diff", "", "compare against a saved --json scan result and report what changed")
+	flag.BoolVar(&noHistory, "no-history", false, "do not save this scan to the scan history")
+	flag.StringVar(&opts.Load, "load", "", "load a saved --json scan result instead of scanning (or \"last\" for the most recent)")
+	flag.StringVar(&opts.Diff, "diff", "", "compare against a saved --json scan result and report what changed (or \"last\")")
 	flag.StringVar(&opts.AppsFilter, "apps", "", "comma-separated terms; only scan apps whose name contains one of them")
 	flag.StringVar(&opts.FailOn, "fail-on", "", "exit non-zero when a finding reaches this severity (critical, high, medium, low)")
 	flag.StringVar(&opts.APIKey, "api-key", os.Getenv("NVD_API_KEY"), "NVD API key (defaults to $NVD_API_KEY)")
@@ -70,7 +75,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, opts); err != nil {
+	if err := run(ctx, opts, noHistory); err != nil {
 		fmt.Fprintln(os.Stderr, "cvescan:", err)
 		if errors.Is(err, errFailOnThreshold) {
 			os.Exit(exitFailOn)
@@ -79,12 +84,31 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, opts scan.Options) error {
+func run(ctx context.Context, opts scan.Options, noHistory bool) error {
 	if err := validateFailOn(opts.FailOn); err != nil {
 		return err
 	}
 	if opts.JSONOut && opts.SARIFOut {
 		return errors.New("choose one of --json or --sarif, not both")
+	}
+
+	// Resolve the "last" shorthands of --load and --diff before the run:
+	// the current scan joins the history only once it has finished, so
+	// both must resolve against the history as it stood before this run.
+	store := history.New()
+	if opts.Load != "" {
+		loaded, err := store.Resolve(opts.Load)
+		if err != nil {
+			return err
+		}
+		opts.Load = loaded
+	}
+	if opts.Diff != "" {
+		previous, err := store.Resolve(opts.Diff)
+		if err != nil {
+			return err
+		}
+		opts.Diff = previous
 	}
 
 	// --diff reports headlessly; when the run would have opened the TUI,
@@ -105,6 +129,11 @@ func run(ctx context.Context, opts scan.Options) error {
 		result, err := tui.Run(ctx, opts, initial)
 		if err != nil {
 			return err
+		}
+		// A fresh scan joins the history; a --load session replays a
+		// file that is already on disk, so it does not extend it.
+		if initial == nil {
+			saveHistory(result, store, noHistory, opts.Verbose)
 		}
 		return failOnExit(result, opts.FailOn)
 	}
@@ -130,6 +159,10 @@ func run(ctx context.Context, opts scan.Options) error {
 	if err != nil {
 		return err
 	}
+	// File the result in the history before anything that can fail (the
+	// --diff baseline load, the output write): the scan succeeded, and
+	// its result should not be lost because of what comes after.
+	saveHistory(result, store, noHistory, opts.Verbose)
 	if err := attachDiff(result, opts); err != nil {
 		return err
 	}
@@ -137,6 +170,23 @@ func run(ctx context.Context, opts scan.Options) error {
 		return err
 	}
 	return failOnExit(result, opts.FailOn)
+}
+
+// saveHistory records a finished scan in the scan history. It is
+// best-effort: a failure is a warning on stderr, never a failed run — the
+// result is in hand, and reporting it matters more than filing a copy.
+func saveHistory(result *report.Result, store *history.Store, noHistory, verbose bool) {
+	if noHistory || result == nil {
+		return
+	}
+	path, err := store.Save(result)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cvescan: warning: could not save the scan history:", err)
+		return
+	}
+	if verbose {
+		fmt.Fprintln(os.Stderr, "history: saved", path)
+	}
 }
 
 // writeResult prints the result in the format the flags ask for: SARIF

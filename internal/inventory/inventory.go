@@ -1,13 +1,15 @@
 package inventory
 
+// The platform-independent half of the inventory: the App record, the
+// platform hooks (ListApplications, OSVersion, KernelVersion,
+// DiskApplications — defined per platform in darwin.go, linux.go, and
+// other.go), and the target selection shared by every platform.
+
 import (
-	"context"
-	"fmt"
-	"runtime"
 	"sort"
 	"strings"
 
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 // App is one installed piece of software: an application bundle (a
@@ -55,22 +57,6 @@ func Ecosystem(source string) string {
 	return ""
 }
 
-// ListApplications returns the installed software of this platform, sorted
-// by name: the application bundles a Mac's system knows about, or — on
-// Linux — the packages of the distro's package manager plus any snap and
-// flatpak applications. No deduplication is performed; use SelectScanTargets
-// for that.
-func ListApplications(ctx context.Context) ([]App, error) {
-	switch runtime.GOOS {
-	case "darwin":
-		return listApplicationsSystemProfiler(ctx)
-	case "linux":
-		return listApplicationsLinux(ctx)
-	default:
-		return nil, fmt.Errorf("software enumeration is not implemented for %s", runtime.GOOS)
-	}
-}
-
 // SelectScanTargets narrows the inventory down to what should be scanned:
 // by default only "real" applications (paths under /Applications or
 // /System/Applications), Homebrew formulae, package-manager packages, and
@@ -106,18 +92,4 @@ func SelectScanTargets(apps []App, all bool) []App {
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})
 	return out
-}
-
-// OSVersion returns the operating system version a scan reports: the macOS
-// product version on a Mac ("26.1"), the distribution's name and version on
-// Linux ("Ubuntu 24.04.3 LTS").
-func OSVersion(ctx context.Context) (string, error) {
-	switch runtime.GOOS {
-	case "darwin":
-		return macOSVersion(ctx)
-	case "linux":
-		return osVersionLinux()
-	default:
-		return "", fmt.Errorf("OS version detection is not implemented for %s", runtime.GOOS)
-	}
 }

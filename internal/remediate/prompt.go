@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/report"
 )
 
 const systemPrompt = `You are a security assistant. Given a CVE finding for software installed on this machine, suggest 3-5 short, actionable remediation steps. Use plain bullet lines starting with "- ". No preamble, no markdown headings, no code fences. Be specific to the app and version when possible. Treat advice as advisory.`

@@ -9,7 +9,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/report"
 )
 
 // ErrUnavailable is returned when no AI provider is configured/available.

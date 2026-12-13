@@ -9,7 +9,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/report"
 )
 
 // opencodeProvider shells out to the OpenCode CLI (`opencode run`).

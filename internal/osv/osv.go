@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"cvescan/internal/cache"
+	"github.com/abecher22/cvescan/internal/cache"
 )
 
 const (

@@ -29,11 +29,11 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"cvescan/internal/inventory"
-	"cvescan/internal/remediate"
-	"cvescan/internal/report"
-	"cvescan/internal/scan"
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/inventory"
+	"github.com/abecher22/cvescan/internal/remediate"
+	"github.com/abecher22/cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/scan"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 // ---------------------------------------------------------------------------

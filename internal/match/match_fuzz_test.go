@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"cvescan/internal/nvd"
+	"github.com/abecher22/cvescan/internal/nvd"
 )
 
 // fuzzTarget is the product the match fuzz targets evaluate against.

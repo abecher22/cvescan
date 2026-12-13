@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 // Homebrew installs a large amount of software that system_profiler never

@@ -1,3 +1,5 @@
+//go:build linux
+
 package inventory
 
 // The Linux inventory: the distro's package manager records every piece of
@@ -13,19 +15,18 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
-// listApplicationsLinux enumerates the installed software of the system:
-// the packages of the distro package manager (dpkg, rpm, pacman — whichever
+// ListApplications enumerates the installed software of the system: the
+// packages of the distro package manager (dpkg, rpm, pacman — whichever
 // the system has), plus any snap and flatpak applications, which live
 // outside the distro database and are enumerated in addition to it.
-func listApplicationsLinux(ctx context.Context) ([]App, error) {
+func ListApplications(ctx context.Context) ([]App, error) {
 	var (
 		apps      []App
 		distroErr error
@@ -368,9 +369,9 @@ func parseFlatpakList(out string) []App {
 	return apps
 }
 
-// osVersionLinux returns the distribution's human-readable name and version
+// OSVersion returns the distribution's human-readable name and version
 // from /etc/os-release, e.g. "Ubuntu 24.04.3 LTS".
-func osVersionLinux() (string, error) {
+func OSVersion(_ context.Context) (string, error) {
 	data, err := os.ReadFile("/etc/os-release")
 	if err != nil {
 		return "", fmt.Errorf("reading /etc/os-release: %w", err)
@@ -381,21 +382,16 @@ func osVersionLinux() (string, error) {
 	return "", fmt.Errorf("no usable product name in /etc/os-release")
 }
 
+// DiskApplications is a no-op on Linux, where .app bundles do not exist;
+// the distro package manager inventory is complete without it.
+func DiskApplications(ctx context.Context, known map[string]bool) ([]App, error) {
+	return nil, nil
+}
+
 // KernelVersion returns the running kernel's version in the upstream form
 // NVD CPE ranges are written against; the kernel is the OS scan target on
 // Linux. Other platforms report their OS through OSVersion instead.
 func KernelVersion(ctx context.Context) (string, error) {
-	switch runtime.GOOS {
-	case "linux":
-		return kernelVersionLinux(ctx)
-	default:
-		return "", fmt.Errorf("kernel version detection is not implemented for %s", runtime.GOOS)
-	}
-}
-
-// kernelVersionLinux returns the running kernel version from uname -r,
-// reduced to its upstream form.
-func kernelVersionLinux(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "uname", "-r").Output()
 	if err != nil {
 		return "", fmt.Errorf("uname -r failed: %v", err)

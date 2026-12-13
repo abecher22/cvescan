@@ -1,4 +1,4 @@
-module cvescan
+module github.com/abecher22/cvescan
 
 go 1.25
 

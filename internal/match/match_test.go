@@ -3,7 +3,7 @@ package match
 import (
 	"testing"
 
-	"cvescan/internal/nvd"
+	"github.com/abecher22/cvescan/internal/nvd"
 )
 
 func boolPtr(b bool) *bool { return &b }

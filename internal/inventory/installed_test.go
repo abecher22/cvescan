@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"cvescan/internal/extensions"
+	"github.com/abecher22/cvescan/internal/extensions"
 )
 
 func TestSelectInstalledAppsIn(t *testing.T) {

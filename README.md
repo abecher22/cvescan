@@ -26,6 +26,12 @@ sudo dpkg -i cvescan_<version>_amd64.deb   # x86_64
 sudo dpkg -i cvescan_<version>_arm64.deb   # ARM64
 ```
 
+### Any platform with Go — go install
+
+```sh
+go install github.com/abecher22/cvescan/cmd/cvescan@latest
+```
+
 ### From source
 
 ```sh
@@ -149,8 +155,9 @@ is piped) it falls back to a per-app progress list.
 | `--no-extensions` | off | Skip browser extension scanning |
 | `--tui` | auto | Open the interactive TUI (default when stdout is a terminal) |
 | `--no-tui` | off | Print the table instead of opening the TUI |
-| `--load` | — | Load a saved `--json` result instead of scanning |
-| `--diff` | — | Compare against a saved `--json` result and report what changed |
+| `--load` | — | Load a saved `--json` result instead of scanning (`last` for the most recent — see [Scan history](#scan-history)) |
+| `--diff` | — | Compare against a saved `--json` result and report what changed (`last` for the most recent) |
+| `--no-history` | off | Do not save this scan to the scan history |
 | `--refresh` | off | Ignore cached NVD responses |
 | `--fail-on` | — | Exit non-zero when a finding reaches this severity: `critical`, `high`, `medium`, `low` |
 | `--api-key` | `$NVD_API_KEY` | NVD API key |
@@ -178,6 +185,24 @@ the table, a `diff` object in `--json`:
 A diff run is always headless — the TUI does not open — because the
 comparison is a report, not a session. Exit codes are unchanged:
 `--fail-on` still gates on the current findings.
+
+## Scan history
+
+Every fresh scan is saved to an on-disk history — the twenty most recent
+results under `~/Library/Caches/cvescan/history` on a Mac
+(`~/.cache/cvescan/history` on Linux) — so the previous scan never has to
+be tracked by hand:
+
+```sh
+./bin/cvescan                # scan; the result joins the history
+./bin/cvescan --diff last    # compare against the most recent scan
+./bin/cvescan --load last    # reopen the most recent scan in the TUI
+```
+
+`--load` and `--diff` accept `last` in place of a file path. History files
+are plain `--json` results, so they work anywhere a saved baseline does.
+A `--load` session replays a file that is already on disk and does not
+extend the history; `--no-history` skips saving a scan entirely.
 
 ## SARIF output
 

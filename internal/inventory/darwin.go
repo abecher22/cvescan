@@ -1,3 +1,5 @@
+//go:build darwin
+
 package inventory
 
 // The Mac inventory: application bundles via system_profiler, the bundles
@@ -13,11 +15,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 
-	"cvescan/internal/version"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 type rawApp struct {
@@ -27,10 +28,10 @@ type rawApp struct {
 	Source  string `json:"obtained_from"`
 }
 
-// listApplicationsSystemProfiler returns every application bundle
-// system_profiler knows about, sorted by name. No deduplication is
-// performed; use SelectScanTargets for that.
-func listApplicationsSystemProfiler(ctx context.Context) ([]App, error) {
+// ListApplications returns every application bundle system_profiler knows
+// about, sorted by name. No deduplication is performed; use SelectScanTargets
+// for that.
+func ListApplications(ctx context.Context) ([]App, error) {
 	cmd := exec.CommandContext(ctx, "system_profiler", "SPApplicationsDataType", "-json")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -76,13 +77,20 @@ func listApplicationsSystemProfiler(ctx context.Context) ([]App, error) {
 	return apps, nil
 }
 
-// macOSVersion returns the installed macOS product version, e.g. "26.1".
-func macOSVersion(ctx context.Context) (string, error) {
+// OSVersion returns the installed macOS product version, e.g. "26.1".
+func OSVersion(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "sw_vers", "-productVersion").Output()
 	if err != nil {
 		return "", fmt.Errorf("sw_vers failed: %v", err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// KernelVersion reports that kernel version detection is not implemented
+// on macOS: the Mac's OS scan target is the product version OSVersion
+// reports. Linux is the platform with a kernel scan target.
+func KernelVersion(ctx context.Context) (string, error) {
+	return "", fmt.Errorf("kernel version detection is not implemented for darwin")
 }
 
 // diskAppDirs are the standard locations of user-facing application bundles.
@@ -97,12 +105,8 @@ var diskAppDirs = []string{
 // directories whose names are absent from known. Recent macOS versions hide
 // system-protected bundles (Safari, Find My, …) from system_profiler, so
 // this fills the inventory gaps. Versions come from each bundle's
-// Info.plist via `defaults read`. It is a no-op off macOS, where .app
-// bundles do not exist.
+// Info.plist via `defaults read`.
 func DiskApplications(ctx context.Context, known map[string]bool) ([]App, error) {
-	if runtime.GOOS != "darwin" {
-		return nil, nil
-	}
 	var apps []App
 	var failures []error
 	for _, dir := range diskAppDirs {

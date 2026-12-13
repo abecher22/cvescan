@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"cvescan/internal/nvd"
+	"github.com/abecher22/cvescan/internal/nvd"
 )
 
 // SchemaVersion identifies the --json output format. It is stamped on
