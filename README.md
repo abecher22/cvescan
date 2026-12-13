@@ -6,6 +6,31 @@ your machine (macOS and Linux), using the [NVD](https://nvd.nist.gov/developers)
 k9s-style TUI; pass `--no-tui` (or pipe the output) for the plain table, or
 `--json` for machine-readable output.
 
+## Installation
+
+### macOS — Homebrew
+
+```sh
+brew install abecher22/tap/cvescan
+```
+
+### Linux — Debian and Ubuntu
+
+Download the `.deb` for your architecture from the
+[releases page](https://github.com/abecher22/cvescan/releases) and install
+it with `dpkg`:
+
+```sh
+sudo dpkg -i cvescan_<version>_amd64.deb   # x86_64
+sudo dpkg -i cvescan_<version>_arm64.deb   # ARM64
+```
+
+### From source
+
+```sh
+make build   # builds ./bin/cvescan
+```
+
 ## How it works
 
 1. **Inventory** — enumerates installed applications with

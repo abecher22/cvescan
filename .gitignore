@@ -1,6 +1,7 @@
 # Binaries
 /cvescan
 /bin/
+/dist/
 *.exe
 *.test
 

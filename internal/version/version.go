@@ -6,8 +6,10 @@ import (
 )
 
 // AppVersion is the cvescan release version. The TUI header shows it in
-// small print, and --version prints it.
-const AppVersion = "0.1.0"
+// small print, and --version prints it. Release builds stamp the git tag
+// in via -ldflags "-X cvescan/internal/version.AppVersion=<version>";
+// the default is what a plain development build reports.
+var AppVersion = "0.1.0-dev"
 
 // Normalize strips leading non-numeric junk that system_profiler sometimes
 // includes in the version field, e.g. "Adobe Updater 6.2.0.1474" becomes

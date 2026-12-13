@@ -1,0 +1,82 @@
+# GoReleaser configuration — https://goreleaser.com
+#
+# Cutting a release: tag the commit (git tag v0.1.0 && git push origin v0.1.0)
+# and the release workflow builds the darwin/linux binaries, the tarballs,
+# the .deb packages, and the Homebrew formula, then publishes them all.
+
+version: 2
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: cvescan
+    main: ./cmd/cvescan
+    binary: cvescan
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X cvescan/internal/version.AppVersion={{ .Version }}
+
+archives:
+  - id: cvescan
+    ids:
+      - cvescan
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - tar.gz
+
+checksum:
+  name_template: checksums.txt
+
+# Linux packages: a .deb per architecture, installable with dpkg -i.
+nfpms:
+  - id: packages
+    package_name: cvescan
+    ids:
+      - cvescan
+    homepage: https://github.com/abecher22/cvescan
+    description: |-
+      cvescan detects known CVEs affecting software installed on your machine
+      (macOS and Linux) by querying the NVD API, and presents the results in
+      an interactive TUI.
+    maintainer: Andrew Becher <abecher22@gmail.com>
+    formats:
+      - deb
+    bindir: /usr/bin
+    section: utils
+
+# Homebrew formula, published to the abecher22/homebrew-tap repository.
+# The workflow needs a HOMEBREW_TAP_TOKEN secret: a fine-grained PAT scoped
+# to homebrew-tap with "Contents: Read and write" permission.
+brews:
+  - name: cvescan
+    directory: Formula
+    homepage: https://github.com/abecher22/cvescan
+    description: Detect known CVEs affecting software installed on your machine, via the NVD API
+    repository:
+      owner: abecher22
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    commit_author:
+      name: Andrew Becher
+      email: abecher22@gmail.com
+    install: |
+      bin.install "cvescan"
+    test: |
+      system "#{bin}/cvescan", "--version"
+
+release:
+  github:
+    owner: abecher22
+    name: cvescan
+  prerelease: auto
