@@ -10,8 +10,137 @@ import (
 	"cvescan/internal/extensions"
 	"cvescan/internal/inventory"
 	"cvescan/internal/nvd"
+	"cvescan/internal/osv"
 	"cvescan/internal/report"
 )
+
+func TestBuildTargetsLanguagePackageEcosystem(t *testing.T) {
+	apps := []inventory.App{
+		{Name: "requests", Version: "2.28.0", Source: "pip"},
+		{Name: "typescript", Version: "5.3.3", Source: "npm"},
+		{Name: "rails", Version: "7.2.2", Source: "gem"},
+		{Name: "ripgrep", Version: "14.1.0", Source: "cargo"},
+		{Name: "github.com/golangci/golangci-lint/v2", Version: "v2.16.0", Source: "gobin"},
+		{Name: "openssl@3", Version: "3.5.1", Source: "homebrew"},
+		{Name: "Safari", Version: "26.1", Path: "/Applications/Safari.app"},
+	}
+	targets, count := buildTargets(context.Background(), apps, "26.1", Options{NoOS: true}, func(Event) {})
+	if count != 7 {
+		t.Fatalf("count = %d, want 7", count)
+	}
+	byName := make(map[string]Target, len(targets))
+	for _, tg := range targets {
+		byName[tg.Name] = tg
+	}
+	want := map[string]string{
+		"requests":                             "PyPI",
+		"typescript":                           "npm",
+		"rails":                                "RubyGems",
+		"ripgrep":                              "crates.io",
+		"github.com/golangci/golangci-lint/v2": "Go",
+		"openssl@3":                            "", // Homebrew keeps the NVD path
+		"Safari":                               "", // applications keep the NVD path
+	}
+	for name, eco := range want {
+		if got := byName[name].Ecosystem; got != eco {
+			t.Errorf("target %q ecosystem = %q, want %q", name, got, eco)
+		}
+	}
+}
+
+func TestOsvTargetUnknownVersionSkipped(t *testing.T) {
+	stubOSVQueries(t, func(context.Context, *osv.Client, string, string, string) ([]osv.Vuln, error) {
+		t.Error("a package with no known version must not be queried")
+		return nil, nil
+	})
+	outcome, err := osvTarget(context.Background(), nil, Target{Name: "x", Ecosystem: "npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !outcome.skipped {
+		t.Fatal("a package with no known version must be skipped")
+	}
+}
+
+func TestOsvFindingsDedupesByCVE(t *testing.T) {
+	// One CVE recorded twice (a GHSA and a PYSEC entry aliased to it):
+	// the higher-scoring one is kept.
+	tg := Target{Name: "requests", Version: "2.28.0", Ecosystem: "PyPI"}
+	vulns := []osv.Vuln{
+		{ID: "GHSA-a", Aliases: []string{"CVE-2024-1"},
+			Severity: []osv.Severity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:L/I:N/A:N"}}},
+		{ID: "PYSEC-1", Aliases: []string{"CVE-2024-1"},
+			Severity: []osv.Severity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}}},
+		{ID: "GHSA-b"}, // no CVE alias: kept under its OSV ID
+	}
+	findings := osvFindings(tg, vulns)
+	if len(findings) != 2 {
+		t.Fatalf("findings = %+v, want 2", findings)
+	}
+	byID := map[string]report.Finding{}
+	for _, f := range findings {
+		byID[f.CVEID] = f
+	}
+	if f := byID["CVE-2024-1"]; f.Score != 9.8 || f.Severity != "CRITICAL" {
+		t.Fatalf("CVE-2024-1 = %+v, want the 9.8 CRITICAL record", f)
+	}
+	if f := byID["GHSA-b"]; f.Severity != "NONE" {
+		t.Fatalf("GHSA-b = %+v, want an unaliased, unrated record", f)
+	}
+}
+
+func TestExecuteRoutesLanguagePackagesToOSV(t *testing.T) {
+	// The application target keeps the NVD path; stub it out so the test
+	// exercises routing, not the API.
+	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, _ Target, _ bool) (outcome, error) {
+		return outcome{}, nil
+	})
+
+	var queried []string
+	stubOSVQueries(t, func(_ context.Context, _ *osv.Client, ecosystem, name, version string) ([]osv.Vuln, error) {
+		queried = append(queried, ecosystem+":"+name+"@"+version)
+		return []osv.Vuln{{ID: "GHSA-x", Aliases: []string{"CVE-2024-9"},
+			Severity: []osv.Severity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}},
+			Affected: []osv.Affected{{Package: osv.AffectedPackage{Name: name, Ecosystem: ecosystem},
+				Ranges: []osv.Range{{Events: []osv.Event{{Introduced: "0"}, {Fixed: "2.28.1"}}}}}}}}, nil
+	})
+
+	apps := []inventory.App{
+		{Name: "requests", Version: "2.28.0", Source: "pip"},
+		{Name: "Safari", Version: "26.1", Path: "/Applications/Safari.app"},
+	}
+	result, err := Execute(context.Background(), Options{
+		Inventory:    &inventory.Bundle{Apps: apps},
+		NoOS:         true,
+		NoExtensions: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pip package went to OSV; the application kept the NVD path,
+	// whose stubbed-out scan found nothing.
+	if len(queried) != 1 || queried[0] != "PyPI:requests@2.28.0" {
+		t.Fatalf("queried = %v, want the pip package only", queried)
+	}
+	if len(result.Findings) != 1 {
+		t.Fatalf("findings = %+v, want 1", result.Findings)
+	}
+	f := result.Findings[0]
+	if f.CVEID != "CVE-2024-9" || f.App != "requests" || f.Score != 7.5 {
+		t.Fatalf("finding = %+v", f)
+	}
+	if f.AffectedRange != "<2.28.1" {
+		t.Fatalf("affected range = %q, want <2.28.1", f.AffectedRange)
+	}
+}
+
+// stubOSVQueries replaces the OSV query step for the duration of the test.
+func stubOSVQueries(t *testing.T, fn func(ctx context.Context, client *osv.Client, ecosystem, name, version string) ([]osv.Vuln, error)) {
+	t.Helper()
+	old := osvQueryFn
+	osvQueryFn = fn
+	t.Cleanup(func() { osvQueryFn = old })
+}
 
 func TestCPEAccepted(t *testing.T) {
 	if !CPEAccepted(true, "apple") {
@@ -88,6 +217,9 @@ func TestUseTUI(t *testing.T) {
 	}
 	if UseTUI(Options{JSONOut: true}, true) {
 		t.Fatal("--json disables TUI")
+	}
+	if UseTUI(Options{SARIFOut: true}, true) {
+		t.Fatal("--sarif disables TUI")
 	}
 	if UseTUI(Options{NoTUI: true}, true) {
 		t.Fatal("--no-tui disables TUI")

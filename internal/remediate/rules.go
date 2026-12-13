@@ -50,14 +50,14 @@ func Rules(f report.Finding) []string {
 	return tips
 }
 
-// upperBound extracts a simple upper version bound from ranges like "<18.0"
-// or ">=10.15,<12.0".
+// upperBound extracts a simple upper version bound from ranges like "<18.0",
+// ">=10.15,<12.0", or the " | "-joined segments of an OSV advisory.
 func upperBound(rng string) (string, bool) {
 	rng = strings.TrimSpace(rng)
 	if rng == "" || rng == "all versions" {
 		return "", false
 	}
-	parts := strings.Split(rng, ",")
+	parts := strings.FieldsFunc(rng, func(r rune) bool { return r == ',' || r == '|' })
 	for _, p := range parts {
 		p = strings.TrimSpace(p)
 		switch {

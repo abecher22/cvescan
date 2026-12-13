@@ -85,7 +85,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Fuzz the version matcher, the CVE evaluator, and the CPE parser
+      - name: Fuzz the version matcher, the CVE evaluator, the CPE parser, and the CVSS vector parser
         run: make fuzz
         env:
           FUZZTIME: 15s

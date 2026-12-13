@@ -2,9 +2,10 @@
 
 A single-binary CLI that detects known CVEs affecting software installed on
 your machine (macOS and Linux), using the [NVD](https://nvd.nist.gov/developers)
-(National Vulnerability Database) API. Results open in an interactive
-k9s-style TUI; pass `--no-tui` (or pipe the output) for the plain table, or
-`--json` for machine-readable output.
+(National Vulnerability Database) API and [OSV.dev](https://osv.dev) for
+language packages. Results open in an interactive k9s-style TUI; pass
+`--no-tui` (or pipe the output) for the plain table, `--json` for
+machine-readable output, or `--sarif` for SARIF 2.1.0 (GitHub code scanning).
 
 ## Installation
 
@@ -42,7 +43,9 @@ make build   # builds ./bin/cvescan
    like Safari from `system_profiler` (and hosts them behind symlinks into
    `/System/Cryptexes/...`), so the disk pass matters. Homebrew formulae —
    software `system_profiler` never reports — come from `brew list`; see
-   [Homebrew formulae](#homebrew-formulae). The macOS version itself comes
+   [Homebrew formulae](#homebrew-formulae). Language packages installed by
+   pip, npm, gem, cargo, and `go install` come from those managers; see
+   [Language packages](#language-packages). The macOS version itself comes
    from `sw_vers`. Browser extensions live inside the browsers rather than
    in `/Applications`, so they are enumerated separately from the profile
    directories — see [Browser extensions](#browser-extensions).
@@ -58,6 +61,12 @@ make build   # builds ./bin/cvescan
    ranges (`versionStartIncluding`, `versionEndExcluding`, …) against the
    version you actually have installed, so results are version-accurate
    rather than keyword noise.
+
+Language packages take a different route: the NVD CPE dictionary has almost
+no CPEs for them, so they are checked against **OSV.dev** — the open
+vulnerability database that records advisories per package ecosystem — which
+matches the installed version server-side in one request per package; see
+[Language packages](#language-packages).
 
 Responses are cached on disk in `~/Library/Caches/cvescan` (CPE dictionary
 for 30 days, CVE data for 24 hours), so repeat scans are fast and need far
@@ -101,6 +110,9 @@ go build -o bin/cvescan ./cmd/cvescan
 # Machine-readable output (always headless)
 ./bin/cvescan --json > results.json
 
+# SARIF 2.1.0 for code scanning platforms (GitHub, GitLab, …)
+./bin/cvescan --sarif > results.sarif.json
+
 # Plain table in a terminal
 ./bin/cvescan --no-tui
 
@@ -130,6 +142,7 @@ is piped) it falls back to a per-app progress list.
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--json` | off | Print results as JSON instead of a table |
+| `--sarif` | off | Print results as SARIF 2.1.0 instead of a table (mutually exclusive with `--json`) |
 | `--apps` | all | Comma-separated terms; only scan apps whose name contains one |
 | `--all` | off | Include everything, not just the user-facing applications |
 | `--no-os` | off | Skip the built-in OS target (macOS, Linux kernel) |
@@ -165,6 +178,32 @@ the table, a `diff` object in `--json`:
 A diff run is always headless — the TUI does not open — because the
 comparison is a report, not a session. Exit codes are unchanged:
 `--fail-on` still gates on the current findings.
+
+## SARIF output
+
+`--sarif` prints the scan as a [SARIF 2.1.0](https://sarifspecs.info/)
+document — the format code scanning platforms ingest. Each CVE becomes a
+rule; each finding becomes a result referencing it, carrying the affected
+app, version, and range in the message and the CVSS score in the
+`security-severity` property platforms sort and filter by. The SARIF level
+mirrors the severity band: CRITICAL and HIGH are `error`s, MEDIUM a
+`warning`, LOW and unrated findings `note`s.
+
+```sh
+# Scan and upload to GitHub code scanning
+./bin/cvescan --sarif > results.sarif.json
+gh api repos/OWNER/REPO/code-scanning/sarifs \
+  -f sarif="$(cat results.sarif.json)" -f commit_sha="$(git rev-parse HEAD)" \
+  -f ref="refs/heads/main" -f tool="cvescan"
+
+# A saved result re-reports as SARIF without rescanning
+./bin/cvescan --load results.json --sarif > results.sarif.json
+```
+
+SARIF runs are always headless (like `--json`), and `--fail-on` gates on
+the findings exactly as it does for the other outputs. `--json` and
+`--sarif` are mutually exclusive. A `--diff` comparison rides along in
+`--json` output; the SARIF document describes the current findings only.
 
 ## NVD API key (recommended)
 
@@ -299,6 +338,43 @@ Silicon, `/usr/local` on Intel). cvescan enumerates them with
   the scan proceeds without it. Formulae with no CPE in the NVD dictionary
   are reported as skipped, like applications.
 
+## Language packages
+
+Language package managers install a large amount of software that neither
+`system_profiler` nor the distro package manager reports. cvescan enumerates
+them best-effort — a manager that is missing or fails to answer simply
+contributes nothing:
+
+- **pip / pip3** — `pip list --format=json` (the two-column `pip list`
+  output of older pip versions is parsed as a fallback).
+- **npm** — the global tree (`npm ls --global --depth=0`).
+- **gem** — `gem list`, keeping the highest version when several are
+  installed side by side.
+- **cargo** — `cargo install --list`.
+- **go install** — the binaries in `$GOBIN` (or `$(go env GOPATH)/bin`),
+  each named by the module it was built from (read from the binary's own
+  build info with `go version -m`). Binaries without module version info are
+  not enumerated; the list is capped at 200 binaries.
+
+These packages are checked against **[OSV.dev](https://osv.dev)** rather
+than the NVD CPE dictionary, which has almost no CPEs for them. OSV records
+advisories per package ecosystem (PyPI, npm, RubyGems, crates.io, Go), and
+its query API matches the installed version server-side — one request per
+package, no API key, no rate-limit pressure. Each finding carries the
+advisory's CVE ID when it is aliased to one (and the OSV ID otherwise, e.g.
+`GHSA-…`), the affected version range, and the references.
+
+When an advisory publishes no CVSS vector — only the data source's severity
+label — the finding is scored at the bottom of its band (CRITICAL 9.0, HIGH
+7.0, MEDIUM 4.0, LOW 0.1), so the risk score and the report's sort stay in
+agreement with the label.
+
+A language package and an application (or a package of another ecosystem)
+can share a name — `certifi` is a Homebrew formula and a pip package — and
+they are separate software scanned through separate data sources, so both
+are kept as scan targets. OSV responses are cached on disk for 24 hours
+like the NVD data, and `--refresh` re-fetches them.
+
 ## Linux support
 
 cvescan runs on the major Linux distributions. The inventory comes from the
@@ -365,10 +441,10 @@ CVSS score, vector, and version, the full description, and every reference
 URL. `--json` output carries the same detail (references, CVSS vector,
 last-modified), plus a `schemaVersion` field identifying the output format.
 
-Pressing `s` opens the **installed software** screen: every application and
-Homebrew formula (the same set the scan targets, plus bundles under
-`~/Applications`) and every browser extension, each with its version and
-installed date (the bundle's creation time on this machine). One
+Pressing `s` opens the **installed software** screen: every application,
+Homebrew formula, and language package (the same set the scan targets, plus
+bundles under `~/Applications`) and every browser extension, each with its
+version and installed date (the bundle's creation time on this machine). One
 enumeration pass runs in the background at startup and is shared by the
 scan and this screen — the list is cached for the session, so the screen
 opens instantly, with or without `--load`; press `R` there to re-enumerate
@@ -418,6 +494,11 @@ names the app's CPE product **and** covers the installed version:
   operands referring to products we did not resolve count as false, so an
   AND node can under-report impact that depends on other software.
 
+Language packages are matched by OSV.dev instead: an advisory is reported
+when its package entry names the installed package **and** its version
+ranges cover the installed version — the matching happens server-side, in
+the same request.
+
 ## Limitations
 
 - **CPE coverage**: not every Mac app has a CPE in the NVD dictionary (many
@@ -438,7 +519,14 @@ names the app's CPE product **and** covers the installed version:
   kernel carrying backported fixes for an older branch can still be
   reported as affected by those CVEs.
 - **First-run scan time** is dominated by NVD rate limits; see the API key
-  note above.
+  note above. Language packages are not part of this: they are checked
+  against OSV.dev, which needs no key and answers in one request per
+  package.
+- **OSV coverage** follows the OSV data sources. An advisory that names no
+  affected version range (an explicit version list only) is reported with
+  the version list as its range; one that publishes no CVSS vector at all
+  carries the severity label's band floor as its score (see
+  [Language packages](#language-packages)).
 
 ## Exit code
 
@@ -462,9 +550,10 @@ make coverage   # run the tests with coverage and print the total
 make fuzz       # fuzz the version matcher, CVE evaluator, and CPE parser
 ```
 
-The version comparison, CPE range evaluation, and CPE parsing that the scan
-correctness rests on are fuzz-tested: the seed inputs run under `make test`,
-and `make fuzz` drives each target (a `FUZZTIME` duration, 30s by default).
+The version comparison, CPE range evaluation, CPE parsing, and CVSS vector
+parsing that the scan correctness rests on are fuzz-tested: the seed inputs
+run under `make test`, and `make fuzz` drives each target (a `FUZZTIME`
+duration, 30s by default).
 
 CI runs `golangci-lint`, `go vet`, gofmt, and the tests with a coverage
 floor on macOS and Ubuntu, plus a short fuzzing pass. The fuzz job is

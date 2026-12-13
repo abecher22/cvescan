@@ -16,8 +16,9 @@ coverage:
 	go test -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -n 1
 
-# Fuzz the version matcher, the CVE evaluator, and the CPE parser. The seed
-# inputs run under make test; this drives each target for FUZZTIME.
+# Fuzz the version matcher, the CVE evaluator, the CPE parser, and the CVSS
+# vector parser. The seed inputs run under make test; this drives each
+# target for FUZZTIME.
 FUZZTIME ?= 30s
 
 fuzz:
@@ -26,6 +27,7 @@ fuzz:
 	go test ./internal/match -run '^$$' -fuzz FuzzCPEMatchApplies -fuzztime $(FUZZTIME)
 	go test ./internal/match -run '^$$' -fuzz FuzzConfigurationsAffect -fuzztime $(FUZZTIME)
 	go test ./internal/nvd -run '^$$' -fuzz FuzzParseCPE -fuzztime $(FUZZTIME)
+	go test ./internal/osv -run '^$$' -fuzz FuzzCVSS3BaseScore -fuzztime $(FUZZTIME)
 
 run: build
 	./bin/cvescan

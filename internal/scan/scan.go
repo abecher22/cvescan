@@ -1,4 +1,5 @@
-// Package scan orchestrates inventory, NVD lookups, and version matching.
+// Package scan orchestrates inventory, NVD lookups, OSV.dev lookups for
+// language packages, and version matching.
 package scan
 
 import (
@@ -17,6 +18,7 @@ import (
 	"cvescan/internal/inventory"
 	"cvescan/internal/match"
 	"cvescan/internal/nvd"
+	"cvescan/internal/osv"
 	"cvescan/internal/report"
 	"cvescan/internal/ui"
 )
@@ -57,6 +59,10 @@ type Target struct {
 	AppleApp bool
 	// Extension marks browser extensions.
 	Extension bool
+	// Ecosystem names the OSV package ecosystem the target belongs to
+	// ("PyPI", "npm", …) when it is a language package; empty targets are
+	// scanned through the NVD CPE dictionary instead.
+	Ecosystem string
 	// QueryName is the name CPE resolution searches for when it differs
 	// from the display name: Homebrew's versioned formulae ("openssl@3")
 	// resolve as their upstream product ("openssl").
@@ -166,6 +172,13 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 				emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: added %d Homebrew formula(s)", len(brew))})
 			}
 		}
+
+		if lang := inventory.LanguagePackages(ctx); len(lang) > 0 {
+			apps = append(apps, lang...)
+			if opts.Verbose {
+				emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: added %d language package(s) (pip, npm, gem, cargo, go install)", len(lang))})
+			}
+		}
 	}
 
 	osVersion, err := inventory.OSVersion(ctx)
@@ -204,8 +217,20 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		}
 	}
 
+	// Language packages are checked against OSV.dev — the ecosystem data
+	// source — instead of the NVD CPE dictionary, which has almost no CPEs
+	// for them. Everything else keeps the NVD path.
+	var nvdTargets, osvTargets []Target
+	for _, t := range targets {
+		if t.Ecosystem != "" {
+			osvTargets = append(osvTargets, t)
+		} else {
+			nvdTargets = append(nvdTargets, t)
+		}
+	}
+
 	client := nvd.NewClient(opts.APIKey, opts.Refresh, opts.Timeout)
-	if opts.APIKey == "" {
+	if opts.APIKey == "" && len(nvdTargets) > 0 {
 		cacheDir, err := os.UserCacheDir()
 		if err != nil {
 			cacheDir = os.TempDir()
@@ -224,7 +249,16 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		ExtensionsScanned: len(extTargets),
 	}
 
-	runTargetPool(ctx, targets, client, opts.Verbose, result, emit)
+	runTargetPool(ctx, nvdTargets, client, opts.Verbose, result, emit)
+
+	if len(osvTargets) > 0 {
+		emit(Event{Kind: EvPhase,
+			Text: fmt.Sprintf("Checking %d language package(s) against OSV.dev…", len(osvTargets))})
+		if opts.Verbose {
+			emit(Event{Kind: EvNote, Text: "note: language packages are checked against OSV.dev, not the NVD CPE dictionary"})
+		}
+		runOSVPass(ctx, osvTargets, osv.NewClient(opts.Refresh, opts.Timeout), result, emit)
+	}
 
 	// The pool finishes targets in completion order; sorting the skipped
 	// names keeps --json and verbose output deterministic run to run.
@@ -245,11 +279,27 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 // outpacing what NVD allows — surplus workers simply wait for a token.
 const scanWorkers = 4
 
-// runTargetPool scans the targets with a small worker pool. Progress events
-// are emitted as targets start and finish; emit calls and result updates are
+// runTargetPool scans the NVD-path targets with a small worker pool.
+func runTargetPool(ctx context.Context, targets []Target, client *nvd.Client, verbose bool, result *report.Result, emit func(Event)) {
+	runPool(ctx, targets, func(ctx context.Context, t Target) (outcome, error) {
+		return scanTargetFn(ctx, client, t, verbose)
+	}, result, emit)
+}
+
+// runOSVPass checks the language-package targets against OSV.dev with the
+// same worker pool. OSV's query API has no published rate limit, so the
+// pool needs no limiter of its own.
+func runOSVPass(ctx context.Context, targets []Target, client *osv.Client, result *report.Result, emit func(Event)) {
+	runPool(ctx, targets, func(ctx context.Context, t Target) (outcome, error) {
+		return osvTarget(ctx, client, t)
+	}, result, emit)
+}
+
+// runPool scans the targets with a small worker pool. Progress events are
+// emitted as targets start and finish; emit calls and result updates are
 // serialized, so consumers see one event at a time. An interrupted scan
 // reports what was scanned so far.
-func runTargetPool(ctx context.Context, targets []Target, client *nvd.Client, verbose bool, result *report.Result, emit func(Event)) {
+func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Context, t Target) (outcome, error), result *report.Result, emit func(Event)) {
 	if len(targets) == 0 {
 		return
 	}
@@ -279,7 +329,7 @@ func runTargetPool(ctx context.Context, targets []Target, client *nvd.Client, ve
 				emit(Event{Kind: EvTargetStart, Current: current, Total: len(targets), Name: t.Name})
 				mu.Unlock()
 
-				outcome, err := scanTargetFn(ctx, client, t, verbose)
+				outcome, err := scanFn(ctx, t)
 
 				mu.Lock()
 				finished++
@@ -436,10 +486,11 @@ func buildTargets(ctx context.Context, apps []inventory.App, osVersion string, o
 	for _, a := range scanned {
 		appleApp := a.Source == "apple" || strings.HasPrefix(a.Path, "/System/")
 		target := Target{
-			Name:     a.Name,
-			Version:  a.Version,
-			Path:     a.Path,
-			AppleApp: appleApp,
+			Name:      a.Name,
+			Version:   a.Version,
+			Path:      a.Path,
+			AppleApp:  appleApp,
+			Ecosystem: inventory.Ecosystem(a.Source),
 		}
 		if a.Source == "homebrew" {
 			// "openssl@3" resolves as "openssl"; the installed version
@@ -551,4 +602,77 @@ func scanTarget(ctx context.Context, client *nvd.Client, t Target, verbose bool)
 		}
 	}
 	return outcome{findings: findings, cpeTitle: title}, nil
+}
+
+// osvQueryFn is the OSV query step. It is a var so tests can stub it
+// without touching the OSV API.
+var osvQueryFn = func(ctx context.Context, client *osv.Client, ecosystem, name, version string) ([]osv.Vuln, error) {
+	return client.Query(ctx, ecosystem, name, version)
+}
+
+// osvTarget checks one language package against OSV.dev. OSV matches the
+// installed version server-side, so every advisory it returns affects the
+// installed version; a package with no known version cannot be checked and
+// is reported skipped.
+func osvTarget(ctx context.Context, client *osv.Client, t Target) (outcome, error) {
+	if strings.TrimSpace(t.Version) == "" {
+		return outcome{skipped: true}, nil
+	}
+	vulns, err := osvQueryFn(ctx, client, t.Ecosystem, t.Name, t.Version)
+	if err != nil {
+		return outcome{}, err
+	}
+	return outcome{findings: osvFindings(t, vulns)}, nil
+}
+
+// osvFindings converts OSV advisories into findings, deduplicating by CVE
+// ID: one CVE can be recorded in more than one OSV entry (a GHSA and a
+// PYSEC entry aliased to the same CVE, for instance), and between those the
+// higher-scoring one is kept.
+func osvFindings(t Target, vulns []osv.Vuln) []report.Finding {
+	byID := make(map[string]report.Finding, len(vulns))
+	var order []string
+	for _, v := range vulns {
+		f := osvFinding(t, v)
+		if cur, ok := byID[f.CVEID]; ok {
+			if f.Score > cur.Score {
+				byID[f.CVEID] = f
+			}
+			continue
+		}
+		byID[f.CVEID] = f
+		order = append(order, f.CVEID)
+	}
+	findings := make([]report.Finding, 0, len(order))
+	for _, id := range order {
+		findings = append(findings, byID[id])
+	}
+	return findings
+}
+
+// osvFinding converts one OSV advisory into a finding against the target.
+func osvFinding(t Target, v osv.Vuln) report.Finding {
+	info := v.ScoreInfo()
+	f := report.Finding{
+		App:           t.Name,
+		AppVersion:    t.Version,
+		CVEID:         v.CVEAlias(),
+		Severity:      info.Severity,
+		Score:         info.Score,
+		AffectedRange: v.AffectedRange(t.Ecosystem, t.Name),
+		Description:   v.Description(),
+		CVSSVector:    info.Vector,
+		CVSSVersion:   info.Version,
+		Published:     v.Published,
+		LastModified:  v.Modified,
+	}
+	refs := make([]string, 0, len(v.References))
+	for _, r := range v.References {
+		refs = append(refs, r.URL)
+	}
+	f.References = refs
+	if len(refs) > 0 {
+		f.Reference = refs[0]
+	}
+	return f
 }

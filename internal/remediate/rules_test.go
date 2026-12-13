@@ -51,8 +51,10 @@ func TestUpperBound(t *testing.T) {
 		"<18.0":         "18.0",
 		">=10.15,<12.0": "12.0",
 		"<=9.1":         "9.1",
-		"all versions":  "",
-		"":              "",
+		// An OSV advisory's segments are " | "-joined.
+		">=1.16.0,<2.2.10 | >=2.2.11,<2.2.18": "2.2.10",
+		"all versions":                        "",
+		"":                                    "",
 	}
 	for in, want := range cases {
 		got, ok := upperBound(in)

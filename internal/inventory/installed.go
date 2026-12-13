@@ -52,8 +52,8 @@ type Bundle struct {
 }
 
 // ListBundle performs the full enumeration in one pass. The disk
-// enumeration, Homebrew, and individual date lookups are best-effort; only
-// a failed application enumeration sets Err.
+// enumeration, Homebrew, language packages, and individual date lookups
+// are best-effort; only a failed application enumeration sets Err.
 func ListBundle(ctx context.Context) Bundle {
 	apps, err := ListApplications(ctx)
 	if err != nil {
@@ -67,6 +67,7 @@ func ListBundle(ctx context.Context) Bundle {
 		apps = append(apps, extra...)
 	}
 	apps = append(apps, HomebrewApplications(ctx)...)
+	apps = append(apps, LanguagePackages(ctx)...)
 	exts := extensions.List()
 	return Bundle{
 		Apps:       apps,
@@ -129,8 +130,12 @@ func selectInstalledAppsIn(apps []App, home string) []App {
 			!(userApps != "" && strings.HasPrefix(a.Path, userApps)) {
 			continue
 		}
-		if cur, ok := byName[a.Name]; !ok || version.Compare(a.Version, cur.Version) > 0 {
-			byName[a.Name] = a
+		// The dedup key matches SelectScanTargets: name plus scan path,
+		// so a language package beside an application of the same name is
+		// listed as the separate piece of software it is.
+		key := a.Name + "\x00" + Ecosystem(a.Source)
+		if cur, ok := byName[key]; !ok || version.Compare(a.Version, cur.Version) > 0 {
+			byName[key] = a
 		}
 	}
 	out := make([]App, 0, len(byName))

@@ -46,8 +46,8 @@ nfpms:
     homepage: https://github.com/abecher22/cvescan
     description: |-
       cvescan detects known CVEs affecting software installed on your machine
-      (macOS and Linux) by querying the NVD API, and presents the results in
-      an interactive TUI.
+      (macOS and Linux) by querying the NVD API and OSV.dev, and presents the
+      results in an interactive TUI.
     maintainer: Andrew Becher <abecher22@gmail.com>
     formats:
       - deb
@@ -61,7 +61,7 @@ brews:
   - name: cvescan
     directory: Formula
     homepage: https://github.com/abecher22/cvescan
-    description: Detect known CVEs affecting software installed on your machine, via the NVD API
+    description: Detect known CVEs affecting software installed on your machine, via the NVD and OSV.dev APIs
     repository:
       owner: abecher22
       name: homebrew-tap
