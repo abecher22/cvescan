@@ -18,7 +18,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1290,15 +1292,74 @@ func (m tuiModel) riskValue() string {
 		tuiSepStyle.Render(" · ") + severityStyle(risk.Level).Render(risk.Level)
 }
 
-// riskBlock is the header's right-side readout: a dim label over the score.
+// riskBlock is the header's right-side readout: a dim label over the score,
+// with the CVE tally underneath it.
 func (m tuiModel) riskBlock() []string {
-	return []string{tuiCaptionStyle.Render("SYSTEM RISK"), m.riskValue()}
+	block := []string{tuiCaptionStyle.Render("SYSTEM RISK"), m.riskValue()}
+	if tally := m.cveCountLine(); tally != "" {
+		block = append(block, tally)
+	}
+	return block
 }
 
 // riskCompact is the one-line form of the readout, used when the block does
 // not fit beside the logo.
 func (m tuiModel) riskCompact() string {
 	return tuiCaptionStyle.Render("RISK") + " " + m.riskValue()
+}
+
+// severityBands lists the CVSS qualitative bands in display order, worst
+// first.
+var severityBands = []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"}
+
+// cveCountLine renders the header's CVE tally: how many CVEs the system has
+// and how they break down by severity, each band's count in its band color —
+// "12 CVEs · 2C 5H 3M 2L". It is empty while a scan is in flight with
+// nothing confirmed yet.
+func (m tuiModel) cveCountLine() string {
+	if len(m.findings) == 0 && !m.scanDone {
+		return ""
+	}
+	counts := severityCounts(m.findings)
+	// Display order: the known bands worst-first, then any severity outside
+	// them — the NVD data is not always tidy — alphabetically, so the
+	// breakdown always sums to the total.
+	order := append([]string{}, severityBands...)
+	for _, s := range slices.Sorted(maps.Keys(counts)) {
+		if !slices.Contains(severityBands, s) {
+			order = append(order, s)
+		}
+	}
+	var parts []string
+	for _, s := range order {
+		n := counts[s]
+		if n == 0 {
+			continue
+		}
+		letter := "?"
+		if rs := []rune(s); len(rs) > 0 {
+			letter = string(rs[0])
+		}
+		parts = append(parts, severityStyle(s).Render(fmt.Sprintf("%d%s", n, letter)))
+	}
+	noun := "CVEs"
+	if len(m.findings) == 1 {
+		noun = "CVE"
+	}
+	line := tuiCaptionStyle.Render(fmt.Sprintf("%d %s", len(m.findings), noun))
+	if len(parts) > 0 {
+		line += tuiSepStyle.Render(" · ") + strings.Join(parts, " ")
+	}
+	return line
+}
+
+// severityCounts tallies the findings by severity.
+func severityCounts(findings []report.Finding) map[string]int {
+	counts := make(map[string]int)
+	for _, f := range findings {
+		counts[f.Severity]++
+	}
+	return counts
 }
 
 // findingColumn is one column of the findings table.

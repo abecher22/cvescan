@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"cvescan/internal/inventory"
 	"cvescan/internal/nvd"
@@ -362,6 +363,51 @@ func TestHeaderShowsRiskScore(t *testing.T) {
 	}
 }
 
+func TestHeaderShowsSeverityCounts(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 120, 40
+	view := m.View()
+	// Under the score, the tally counts the two sample findings and breaks
+	// them down by band: one CRITICAL (1C), one MEDIUM (1M).
+	if !strings.Contains(view, "2 CVEs") || !strings.Contains(view, "1C") || !strings.Contains(view, "1M") {
+		t.Fatalf("header missing CVE tally:\n%s", view)
+	}
+}
+
+func TestHeaderTallyCleanScan(t *testing.T) {
+	// A clean scan still states its total: zero CVEs.
+	m := newTUIModel(&report.Result{})
+	m.width, m.height = 120, 40
+	if got := m.cveCountLine(); !strings.Contains(got, "0 CVEs") {
+		t.Fatalf("clean scan tally = %q", got)
+	}
+}
+
+func TestCVECountLineOrdersBands(t *testing.T) {
+	m := newTUIModel(nil)
+	m.scanDone = true
+	m.findings = []report.Finding{
+		{Severity: "MEDIUM"}, {Severity: "HIGH"}, {Severity: "CRITICAL"},
+		{Severity: "LOW"}, {Severity: "HIGH"}, {Severity: "NONE"},
+		{Severity: "WEIRD"},
+	}
+	plain := ansi.Strip(m.cveCountLine())
+	for _, want := range []string{"7 CVEs", "1C", "2H", "1M", "1L", "1N", "1W"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("tally missing %q: %q", want, plain)
+		}
+	}
+	// The bands render worst-first, unknown severities last.
+	prev := -1
+	for _, tok := range []string{"1C", "2H", "1M", "1L", "1N", "1W"} {
+		i := strings.Index(plain, tok)
+		if i <= prev {
+			t.Fatalf("tally order wrong at %q: %q", tok, plain)
+		}
+		prev = i
+	}
+}
+
 func TestHeaderRiskPendingScan(t *testing.T) {
 	// A scan in flight with no findings yet has no score to show.
 	m := newTUIModel(nil)
@@ -369,6 +415,10 @@ func TestHeaderRiskPendingScan(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "SYSTEM RISK") || !strings.Contains(view, "—/100") {
 		t.Fatalf("header missing pending risk:\n%s", view)
+	}
+	// Nothing is confirmed yet, so there is no tally to show either.
+	if got := m.cveCountLine(); got != "" {
+		t.Fatalf("pending header should show no CVE tally, got %q", got)
 	}
 }
 
@@ -382,6 +432,10 @@ func TestHeaderRiskUpdatesWhileStreaming(t *testing.T) {
 	// ends.
 	if !strings.Contains(m.View(), "98/100") {
 		t.Fatalf("header risk not updated while streaming:\n%s", m.View())
+	}
+	// The tally counts the findings confirmed so far, too.
+	if !strings.Contains(m.View(), "1 CVE") {
+		t.Fatalf("header tally not updated while streaming:\n%s", m.View())
 	}
 }
 

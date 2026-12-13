@@ -79,7 +79,8 @@ using industry-standard conventions:
 The score appears at the **end** of the text report, in the TUI **header
 banner** (right side), and as a `risk` object in `--json` output (`score`,
 `level`, `worstCve`, `worstApp`). In the TUI it updates live as findings are
-confirmed.
+confirmed. Under the score in the header, a tally counts the CVEs found and
+breaks them down by severity band — e.g. `12 CVEs · 2C 5H 3M 2L`.
 
 ## Usage
 
