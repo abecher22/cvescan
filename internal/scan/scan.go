@@ -24,6 +24,7 @@ import (
 // Options holds CLI / scan configuration.
 type Options struct {
 	JSONOut      bool
+	SARIFOut     bool
 	Refresh      bool
 	All          bool
 	NoOS         bool
@@ -110,10 +111,11 @@ type Event struct {
 }
 
 // UseTUI reports whether the interactive TUI should open: by default on a
-// terminal, unless --json, --no-tui, or --diff was given. --tui forces it.
-// A diff run is always headless: the comparison is a report, not a session.
+// terminal, unless --json, --sarif, --no-tui, or --diff was given. --tui
+// forces it. A diff run is always headless: the comparison is a report, not
+// a session.
 func UseTUI(opts Options, stdoutTTY bool) bool {
-	return !opts.JSONOut && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
+	return !opts.JSONOut && !opts.SARIFOut && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
 }
 
 // Execute performs the full scan, reporting progress through emit (a nil

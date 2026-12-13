@@ -9,8 +9,9 @@
 // browsers' profile directories and scanned the same way.
 //
 // Results open in an interactive k9s-style TUI by default; --no-tui (or a
-// piped stdout) prints the plain table, and --json prints machine-readable
-// output. The TUI can also open a saved --json result (--load).
+// piped stdout) prints the plain table, --json prints machine-readable
+// output, and --sarif prints SARIF 2.1.0 for code scanning platforms. The
+// TUI can also open a saved --json result (--load).
 package main
 
 import (
@@ -44,6 +45,7 @@ func main() {
 	var opts scan.Options
 	var showVersion bool
 	flag.BoolVar(&opts.JSONOut, "json", false, "print results as JSON")
+	flag.BoolVar(&opts.SARIFOut, "sarif", false, "print results as SARIF 2.1.0 (for code scanning platforms)")
 	flag.BoolVar(&opts.Refresh, "refresh", false, "ignore cached NVD responses and re-fetch")
 	flag.BoolVar(&opts.All, "all", false, "include everything, not just the user-facing applications")
 	flag.BoolVar(&opts.NoOS, "no-os", false, "skip the built-in OS target (macOS, Linux kernel)")
@@ -81,10 +83,13 @@ func run(ctx context.Context, opts scan.Options) error {
 	if err := validateFailOn(opts.FailOn); err != nil {
 		return err
 	}
+	if opts.JSONOut && opts.SARIFOut {
+		return errors.New("choose one of --json or --sarif, not both")
+	}
 
 	// --diff reports headlessly; when the run would have opened the TUI,
 	// say on stderr why it did not.
-	if opts.Diff != "" && !opts.JSONOut && !opts.NoTUI && (opts.TUI || ui.StdoutIsTerminal()) {
+	if opts.Diff != "" && !opts.JSONOut && !opts.SARIFOut && !opts.NoTUI && (opts.TUI || ui.StdoutIsTerminal()) {
 		fmt.Fprintln(os.Stderr, "note: --diff reports headlessly; the TUI is skipped")
 	}
 
@@ -112,12 +117,8 @@ func run(ctx context.Context, opts scan.Options) error {
 		if err := attachDiff(result, opts); err != nil {
 			return err
 		}
-		if opts.JSONOut {
-			if err := report.WriteJSON(os.Stdout, result, opts.Verbose); err != nil {
-				return err
-			}
-		} else {
-			report.WriteTable(os.Stdout, result, opts.Verbose)
+		if err := writeResult(result, opts); err != nil {
+			return err
 		}
 		return failOnExit(result, opts.FailOn)
 	}
@@ -132,15 +133,24 @@ func run(ctx context.Context, opts scan.Options) error {
 	if err := attachDiff(result, opts); err != nil {
 		return err
 	}
-
-	if opts.JSONOut {
-		if err := report.WriteJSON(os.Stdout, result, opts.Verbose); err != nil {
-			return err
-		}
-	} else {
-		report.WriteTable(os.Stdout, result, opts.Verbose)
+	if err := writeResult(result, opts); err != nil {
+		return err
 	}
 	return failOnExit(result, opts.FailOn)
+}
+
+// writeResult prints the result in the format the flags ask for: SARIF
+// (--sarif), JSON (--json), or the plain table.
+func writeResult(result *report.Result, opts scan.Options) error {
+	switch {
+	case opts.SARIFOut:
+		return report.WriteSARIF(os.Stdout, result)
+	case opts.JSONOut:
+		return report.WriteJSON(os.Stdout, result, opts.Verbose)
+	default:
+		report.WriteTable(os.Stdout, result, opts.Verbose)
+		return nil
+	}
 }
 
 // attachDiff loads the previous scan named by --diff and attaches the

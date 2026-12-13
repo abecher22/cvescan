@@ -1,0 +1,185 @@
+package report
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func sarifFinding(app, version, cve, severity string, score float64) Finding {
+	return Finding{
+		App:           app,
+		AppVersion:    version,
+		CVEID:         cve,
+		Severity:      severity,
+		Score:         score,
+		AffectedRange: "<" + version,
+		Description:   severity + " issue in " + app,
+		Reference:     "https://example.test/" + strings.ToLower(cve),
+	}
+}
+
+func TestWriteSARIF(t *testing.T) {
+	r := &Result{Findings: []Finding{
+		sarifFinding("Safari", "26.1", "CVE-1", "CRITICAL", 9.8),
+		sarifFinding("Chrome", "131", "CVE-2", "HIGH", 8.8),
+		sarifFinding("Safari", "26.1", "CVE-1", "CRITICAL", 9.8), // same CVE, same app
+		sarifFinding("Docker", "4.36", "CVE-3", "MEDIUM", 4.3),
+		sarifFinding("Firefox", "133", "CVE-4", "LOW", 3.1),
+	}}
+	r.Summarize()
+
+	var buf bytes.Buffer
+	if err := WriteSARIF(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+
+	var doc struct {
+		Schema  string `json:"$schema"`
+		Version string `json:"version"`
+		Runs    []struct {
+			Tool struct {
+				Driver struct {
+					Name            string `json:"name"`
+					SemanticVersion string `json:"semanticVersion"`
+					InformationURI  string `json:"informationUri"`
+					Rules           []struct {
+						ID         string `json:"id"`
+						HelpURI    string `json:"helpUri"`
+						Properties struct {
+							Tags []string `json:"tags"`
+						} `json:"properties"`
+					} `json:"rules"`
+				} `json:"driver"`
+			} `json:"tool"`
+			Results []struct {
+				RuleID  string `json:"ruleId"`
+				Level   string `json:"level"`
+				Message struct {
+					Text string `json:"text"`
+				} `json:"message"`
+				Properties struct {
+					SecuritySeverity string `json:"security-severity"`
+				} `json:"properties"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatalf("output is not valid JSON: %v\n%s", err, buf.String())
+	}
+
+	if doc.Version != "2.1.0" {
+		t.Fatalf("version = %q, want 2.1.0", doc.Version)
+	}
+	if !strings.HasPrefix(doc.Schema, "https://") || !strings.Contains(doc.Schema, "sarif-schema-2.1.0") {
+		t.Fatalf("schema = %q", doc.Schema)
+	}
+	if len(doc.Runs) != 1 {
+		t.Fatalf("runs = %d, want 1", len(doc.Runs))
+	}
+	run := doc.Runs[0]
+	if run.Tool.Driver.Name != "cvescan" {
+		t.Fatalf("driver name = %q", run.Tool.Driver.Name)
+	}
+	if run.Tool.Driver.InformationURI == "" {
+		t.Fatal("driver informationUri is empty")
+	}
+
+	// One rule per distinct CVE: the duplicate finding shares CVE-1's.
+	if len(run.Tool.Driver.Rules) != 4 {
+		t.Fatalf("rules = %d, want 4 (one per distinct CVE)", len(run.Tool.Driver.Rules))
+	}
+	ruleTags := run.Tool.Driver.Rules[0].Properties.Tags
+	if len(ruleTags) != 1 || ruleTags[0] != "security" {
+		t.Fatalf("rule tags = %v, want [security]", ruleTags)
+	}
+	if run.Tool.Driver.Rules[0].HelpURI == "" {
+		t.Fatal("rule helpUri is empty")
+	}
+
+	// One result per finding, levels mirroring the severity bands.
+	if len(run.Results) != 5 {
+		t.Fatalf("results = %d, want 5", len(run.Results))
+	}
+	levels := map[string]string{}
+	for _, res := range run.Results {
+		levels[res.RuleID] = res.Level
+	}
+	want := map[string]string{
+		"CVE-1": "error",   // CRITICAL
+		"CVE-2": "error",   // HIGH
+		"CVE-3": "warning", // MEDIUM
+		"CVE-4": "note",    // LOW
+	}
+	for cve, level := range want {
+		if levels[cve] != level {
+			t.Errorf("level for %s = %q, want %q", cve, levels[cve], level)
+		}
+	}
+	// The security-severity property carries the CVSS score.
+	for _, res := range run.Results {
+		if res.RuleID == "CVE-1" && res.Properties.SecuritySeverity != "9.8" {
+			t.Errorf("CVE-1 security-severity = %q, want 9.8", res.Properties.SecuritySeverity)
+		}
+	}
+	// The message names the app, version, CVE, and range.
+	msg := run.Results[0].Message.Text
+	if !strings.Contains(msg, "Safari 26.1") || !strings.Contains(msg, "CVE-1") || !strings.Contains(msg, "(<26.1)") {
+		t.Errorf("message = %q", msg)
+	}
+}
+
+func TestWriteSARIFNoFindings(t *testing.T) {
+	r := &Result{}
+	r.Summarize()
+	var buf bytes.Buffer
+	if err := WriteSARIF(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Runs []struct {
+			Results []json.RawMessage `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	// An empty scan still produces a valid document with an empty
+	// results array, not an omitted one.
+	if len(doc.Runs) != 1 || len(doc.Runs[0].Results) != 0 {
+		t.Fatalf("runs = %+v, want one run with an empty results array", doc.Runs)
+	}
+}
+
+func TestWriteSARIFNoVersionMessage(t *testing.T) {
+	r := &Result{Findings: []Finding{{
+		App:      "requests",
+		CVEID:    "CVE-9",
+		Severity: "HIGH",
+		Score:    7.5,
+	}}}
+	var buf bytes.Buffer
+	if err := WriteSARIF(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "requests is affected by CVE-9") {
+		t.Fatalf("message should read without a version: %s", buf.String())
+	}
+}
+
+func TestSarifVersion(t *testing.T) {
+	cases := map[string]string{
+		"0.1.0-dev":        "0.1.0-dev",
+		"v1.2.3":           "1.2.3",
+		"v0.2.0-5-gabc123": "0.2.0-5-gabc123",
+		"dev":              "",
+		"":                 "",
+		"abc123":           "",
+	}
+	for in, want := range cases {
+		if got := sarifVersion(in); got != want {
+			t.Errorf("sarifVersion(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
