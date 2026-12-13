@@ -9,6 +9,23 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.16
+
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -37,5 +54,38 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test with the race detector
-        run: go test -race ./...
+      - name: Test with the race detector and coverage
+        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
+
+      - name: Coverage
+        run: |
+          go tool cover -func=coverage.out | tail -n 1
+          # A floor, not a target: keep coverage from drifting down. The
+          # platform files (darwin.go, linux.go) compile everywhere, so the
+          # unreachable half costs a few points on each OS.
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $3); print $3}')
+          min=55
+          if awk -v t="$total" -v m="$min" 'BEGIN {exit !(t+0 < m+0)}'; then
+            echo "::error title=Coverage too low::${total}% is below the ${min}% floor"
+            exit 1
+          fi
+
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-latest
+    # Fuzzing is a hardening net, not a gate: a hit is a bug to triage,
+    # but it should not block an unrelated change.
+    continue-on-error: true
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Fuzz the version matcher, the CVE evaluator, and the CPE parser
+        run: make fuzz
+        env:
+          FUZZTIME: 15s

@@ -481,7 +481,9 @@ func TestLoadScanResultRoundTrip(t *testing.T) {
 	if err := report.WriteJSON(f, res, true); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	loaded, err := report.Load(path)
 	if err != nil {
@@ -627,7 +629,7 @@ func TestSoftwareScreenLifecycle(t *testing.T) {
 	}
 
 	// Re-entering the screen is instant (the list is cached).
-	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
 	m = updated.(tuiModel)
 	if m.mode != tuiScan {
 		t.Fatalf("mode after second s = %v", m.mode)

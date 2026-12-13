@@ -327,7 +327,7 @@ func readXPIManifest(path string) (extensionManifest, bool) {
 	if err != nil {
 		return extensionManifest{}, false
 	}
-	defer zr.Close()
+	defer func() { _ = zr.Close() }()
 
 	byName := make(map[string]*zip.File, 16)
 	localeSet := make(map[string]bool)
@@ -346,7 +346,7 @@ func readXPIManifest(path string) (extensionManifest, bool) {
 		if err != nil {
 			return nil, false
 		}
-		defer rc.Close()
+		defer func() { _ = rc.Close() }()
 		data, err := io.ReadAll(io.LimitReader(rc, 4<<20))
 		return data, err == nil
 	}

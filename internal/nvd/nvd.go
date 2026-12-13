@@ -298,7 +298,7 @@ func (c *Client) get(ctx context.Context, endpoint string, query url.Values, ttl
 		}
 
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if readErr != nil {
 			lastErr = readErr
 			continue

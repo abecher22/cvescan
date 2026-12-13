@@ -1,0 +1,23 @@
+version: "2"
+
+# The default linter set (errcheck, govet, ineffassign, staticcheck, unused)
+# is enough for this codebase; the exclusions below carve out the patterns
+# the codebase means to keep.
+linters:
+  exclusions:
+    rules:
+      # The report writers ignore write errors on purpose: the table report
+      # has no error path, and a broken stdout should not abort the run.
+      - path: internal/report/
+        linters:
+          - errcheck
+        text: "fmt\\.Fprint"
+      # Brand names open error strings ("Gemini returned no suggestions").
+      - linters:
+          - staticcheck
+        text: "ST1005"
+      # De Morgan rewrites of the multi-clause skip conditions in the
+      # inventory and CPE filters would read worse than the originals.
+      - linters:
+          - staticcheck
+        text: "QF1001"

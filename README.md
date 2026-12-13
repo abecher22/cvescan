@@ -452,3 +452,21 @@ Without `--fail-on`, a successful scan always exits `0`, findings or not.
 With it, the threshold is checked on whatever result the run ends with — a
 fresh scan or a `--load`ed file — and applies to TUI sessions too: quitting
 the TUI still exits with the code the findings earned.
+
+## Development
+
+```sh
+make build      # build ./bin/cvescan
+make test       # run the tests
+make coverage   # run the tests with coverage and print the total
+make fuzz       # fuzz the version matcher, CVE evaluator, and CPE parser
+```
+
+The version comparison, CPE range evaluation, and CPE parsing that the scan
+correctness rests on are fuzz-tested: the seed inputs run under `make test`,
+and `make fuzz` drives each target (a `FUZZTIME` duration, 30s by default).
+
+CI runs `golangci-lint`, `go vet`, gofmt, and the tests with a coverage
+floor on macOS and Ubuntu, plus a short fuzzing pass. The fuzz job is
+advisory — a hit is a bug to triage, not a gate that blocks unrelated
+changes.
