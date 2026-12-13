@@ -3,6 +3,7 @@ package history
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +61,48 @@ func TestResolvePassesPathsThrough(t *testing.T) {
 	p, err := s.Resolve("/some/baseline.json")
 	if err != nil || p != "/some/baseline.json" {
 		t.Fatalf("Resolve = %q, %v — want the path unchanged", p, err)
+	}
+}
+
+// TestSaveTwiceInSameSecond keeps both entries: the nanosecond timestamp in
+// the name means two scans finishing close together never overwrite each
+// other, and neither leaves a partial file behind.
+func TestSaveTwiceKeepsBothEntries(t *testing.T) {
+	s := &Store{dir: t.TempDir()}
+	first, err := s.Save(sampleResult())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Save(sampleResult())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatalf("both saves wrote the same path: %s", first)
+	}
+	names, err := s.entries()
+	if err != nil || len(names) != 2 {
+		t.Fatalf("entries = %v, %v — want both saves", names, err)
+	}
+	// The last save is the most recent entry.
+	last, err := s.Last()
+	if err != nil || last != second {
+		t.Fatalf("Last = %q, %v — want %q", last, err, second)
+	}
+	for _, p := range []string{first, second} {
+		if _, err := report.Load(p); err != nil {
+			t.Fatalf("saved entry %s does not load: %v", p, err)
+		}
+	}
+	// No temp files are left behind.
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("temp file left behind: %s", e.Name())
+		}
 	}
 }
 

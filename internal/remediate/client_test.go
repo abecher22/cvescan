@@ -3,11 +3,13 @@ package remediate
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -92,7 +94,15 @@ func TestCacheExpiry(t *testing.T) {
 	c := NewCacheAt(dir)
 	f := report.Finding{CVEID: "CVE-1", App: "A", AppVersion: "1", AffectedRange: "<2"}
 	c.Set("xai", f, []string{"tip"})
-	p := c.path("xai", f)
+	// The cache stores one file per key under the directory.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("cache dir holds %d entries, want 1", len(entries))
+	}
+	p := filepath.Join(dir, entries[0].Name())
 	past := time.Now().Add(-8 * 24 * time.Hour)
 	if err := os.Chtimes(p, past, past); err != nil {
 		t.Fatal(err)
@@ -100,10 +110,25 @@ func TestCacheExpiry(t *testing.T) {
 	if _, ok := c.Get("xai", f); ok {
 		t.Fatal("expected expired cache miss")
 	}
-	if !strings.HasPrefix(p, dir) {
-		t.Fatalf("path %s not under %s", p, dir)
+}
+
+func TestCacheConcurrentSet(t *testing.T) {
+	// Concurrent writers for the same key must not race on a shared temp
+	// file: every writer publishes through its own uniquely named one.
+	c := NewCacheAt(t.TempDir())
+	f := report.Finding{CVEID: "CVE-1", App: "A"}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.Set("xai", f, []string{fmt.Sprintf("tip-%d", i)})
+		}()
 	}
-	_ = filepath.Base(p)
+	wg.Wait()
+	if _, ok := c.Get("xai", f); !ok {
+		t.Fatal("expected a cached entry after concurrent sets")
+	}
 }
 
 func TestParseTips(t *testing.T) {

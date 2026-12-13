@@ -49,22 +49,33 @@ func (s *Store) Resolve(spec string) (string, error) {
 // returns its path. The entry is written in the --json format, so it loads
 // back with report.Load and diffs like any saved result. Once Keep is
 // exceeded, the oldest entries are removed.
+//
+// The entry is written through a temp file and renamed into place, so a
+// crash mid-write can never leave a partial entry behind, and the name
+// carries a nanosecond timestamp, so two scans finishing in the same
+// second never overwrite each other.
 func (s *Store) Save(result *report.Result) (string, error) {
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return "", fmt.Errorf("creating the history directory: %w", err)
 	}
-	name := "scan-" + time.Now().UTC().Format("2006-01-02T15-04-05Z") + ".json"
+	name := "scan-" + time.Now().UTC().Format("2006-01-02T15-04-05.000000000Z") + ".json"
 	path := filepath.Join(s.dir, name)
-	f, err := os.Create(path)
+	tmp, err := os.CreateTemp(s.dir, "scan-*.tmp")
 	if err != nil {
 		return "", fmt.Errorf("writing %s: %w", path, err)
 	}
-	if err := report.WriteJSON(f, result, false); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
+	tmpName := tmp.Name()
+	if err := report.WriteJSON(tmp, result, false); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
 		return "", fmt.Errorf("encoding the scan result: %w", err)
 	}
-	if err := f.Close(); err != nil {
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", fmt.Errorf("writing %s: %w", path, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
 		return "", fmt.Errorf("writing %s: %w", path, err)
 	}
 	s.prune()

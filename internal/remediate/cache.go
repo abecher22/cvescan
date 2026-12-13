@@ -8,14 +8,17 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/cache"
 	"github.com/abecher22/cvescan/internal/report"
 )
 
 const cacheTTL = 7 * 24 * time.Hour
 
-// Cache stores AI remediation suggestions on disk.
+// Cache stores AI remediation suggestions on disk. It is a thin layer over
+// the shared disk cache, so writes are atomic: a concurrent Set for the
+// same key, or a crash mid-write, can never leave a partial entry.
 type Cache struct {
-	dir string
+	store *cache.Cache
 }
 
 // NewCache creates a cache under ~/Library/Caches/cvescan/remediate.
@@ -24,15 +27,12 @@ func NewCache() *Cache {
 	if err != nil {
 		dir = os.TempDir()
 	}
-	dir = filepath.Join(dir, "cvescan", "remediate")
-	_ = os.MkdirAll(dir, 0o755)
-	return &Cache{dir: dir}
+	return &Cache{store: cache.NewAt(filepath.Join(dir, "cvescan", "remediate"))}
 }
 
 // NewCacheAt is like NewCache but uses an explicit directory (for tests).
 func NewCacheAt(dir string) *Cache {
-	_ = os.MkdirAll(dir, 0o755)
-	return &Cache{dir: dir}
+	return &Cache{store: cache.NewAt(dir)}
 }
 
 func cacheKey(provider string, f report.Finding) string {
@@ -41,22 +41,13 @@ func cacheKey(provider string, f report.Finding) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (c *Cache) path(provider string, f report.Finding) string {
-	return filepath.Join(c.dir, cacheKey(provider, f)+".json")
-}
-
 // Get returns cached tips when present and fresh.
 func (c *Cache) Get(provider string, f report.Finding) ([]string, bool) {
 	if c == nil {
 		return nil, false
 	}
-	p := c.path(provider, f)
-	info, err := os.Stat(p)
-	if err != nil || time.Since(info.ModTime()) > cacheTTL {
-		return nil, false
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
+	data, ok := c.store.Get(cacheKey(provider, f), cacheTTL)
+	if !ok {
 		return nil, false
 	}
 	var tips []string
@@ -75,10 +66,5 @@ func (c *Cache) Set(provider string, f report.Finding, tips []string) {
 	if err != nil {
 		return
 	}
-	p := c.path(provider, f)
-	tmp := p + ".tmp"
-	if os.WriteFile(tmp, data, 0o644) != nil {
-		return
-	}
-	_ = os.Rename(tmp, p)
+	c.store.Set(cacheKey(provider, f), data)
 }

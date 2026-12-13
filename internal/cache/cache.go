@@ -29,7 +29,12 @@ func New() *Cache {
 	if err != nil {
 		dir = os.TempDir()
 	}
-	dir = filepath.Join(dir, "cvescan")
+	return NewAt(filepath.Join(dir, "cvescan"))
+}
+
+// NewAt returns a Cache rooted at dir, creating the directory when it is
+// missing.
+func NewAt(dir string) *Cache {
 	_ = os.MkdirAll(dir, 0o755)
 	return &Cache{dir: dir}
 }
