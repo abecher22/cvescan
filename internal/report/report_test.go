@@ -232,3 +232,30 @@ func TestFindJSONOutputRoundTrips(t *testing.T) {
 		t.Fatalf("SchemaVersion = %d, want %d", out.SchemaVersion, SchemaVersion)
 	}
 }
+
+func TestJSONCarriesScanErrors(t *testing.T) {
+	// Targets that failed to scan ride along in the document, so a
+	// consumer can tell "never checked" from "checked and clean".
+	in := &Result{
+		Findings: []Finding{{App: "Safari", CVEID: "CVE-1", Severity: "LOW", Score: 3.0}},
+		Errors: []TargetError{
+			{App: "Docker", Version: "4.36", Error: "NVD request failed"},
+		},
+	}
+	in.Summarize()
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, in, false); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "results.json")
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Errors) != 1 || out.Errors[0].App != "Docker" || out.Errors[0].Error != "NVD request failed" {
+		t.Fatalf("errors = %+v, want the failed target", out.Errors)
+	}
+}

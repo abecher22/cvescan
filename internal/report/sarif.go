@@ -1,6 +1,8 @@
 package report
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,9 +19,11 @@ const sarifSchema = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/mast
 // WriteSARIF prints the result as a SARIF 2.1.0 document — the format code
 // scanning platforms (GitHub's, for one) ingest. Each CVE becomes a rule;
 // each finding becomes a result referencing it, carrying the CVSS score in
-// the security-severity property platforms sort and filter by. Findings
-// without a CVE ID (an OSV record with no CVE alias) keep their own ID as
-// the rule.
+// the security-severity property platforms sort and filter by, and a stable
+// fingerprint platforms dedupe across uploads with. Findings without a CVE
+// ID (an OSV record with no CVE alias) keep their own ID as the rule. Scan
+// targets that failed to scan are reported as run-level notifications, so
+// an incomplete scan is visible to the platform too.
 func WriteSARIF(w io.Writer, r *Result) error {
 	doc := sarifDocument{
 		Schema:  sarifSchema,
@@ -41,6 +45,16 @@ func WriteSARIF(w io.Writer, r *Result) error {
 			run.Tool.Driver.Rules = append(run.Tool.Driver.Rules, sarifRuleFor(f))
 		}
 		run.Results = append(run.Results, sarifResultFor(f))
+	}
+	for _, e := range r.Errors {
+		target := e.App
+		if e.Version != "" {
+			target += " " + e.Version
+		}
+		run.Notifications = append(run.Notifications, sarifNotification{
+			Level:   "warning",
+			Message: sarifMessage{Text: fmt.Sprintf("%s could not be scanned: %s", target, e.Error)},
+		})
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -95,8 +109,24 @@ func sarifResultFor(f Finding) sarifResult {
 			// The property code scanning platforms read the numeric
 			// severity from; a scoreless finding reports 0.0.
 			"security-severity": fmt.Sprintf("%.1f", f.Score),
+			// A stable fingerprint of the finding: platforms dedupe
+			// across uploads with it, so re-uploading the same scan
+			// does not re-report every finding as new. The fingerprint
+			// names the CVE, the app, and its version — not the
+			// severity or the exploit intelligence, which may be
+			// refined between scans without making the finding new.
+			"partialFingerprints": map[string]string{
+				"cvescan/v1": findingFingerprint(f),
+			},
 		},
 	}
+}
+
+// findingFingerprint is the stable identity of a finding: its CVE ID, the
+// app it affects, and the installed version.
+func findingFingerprint(f Finding) string {
+	sum := sha256.Sum256([]byte(f.CVEID + "\x00" + f.App + "\x00" + f.AppVersion))
+	return hex.EncodeToString(sum[:])
 }
 
 // semverPattern matches the start of a semantic version.
@@ -125,8 +155,9 @@ type sarifDocument struct {
 }
 
 type sarifRun struct {
-	Tool    sarifTool     `json:"tool"`
-	Results []sarifResult `json:"results"`
+	Tool          sarifTool           `json:"tool"`
+	Results       []sarifResult       `json:"results"`
+	Notifications []sarifNotification `json:"notifications,omitempty"`
 }
 
 type sarifTool struct {
@@ -157,4 +188,11 @@ type sarifResult struct {
 	Level      string         `json:"level"`
 	Message    sarifMessage   `json:"message"`
 	Properties map[string]any `json:"properties,omitempty"`
+}
+
+// sarifNotification is a run-level note: cvescan uses it to report the scan
+// targets it could not scan.
+type sarifNotification struct {
+	Level   string       `json:"level"`
+	Message sarifMessage `json:"message"`
 }

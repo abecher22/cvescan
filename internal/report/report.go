@@ -16,7 +16,9 @@ import (
 
 // SchemaVersion identifies the --json output format. It is stamped on
 // every JSON cvescan writes and back-filled when older files are loaded,
-// so consumers can tell which shape a document has.
+// so consumers can tell which shape a document has. It is bumped on
+// breaking changes only: optional fields added along the way (the errors
+// list, the exploit-intelligence fields) ride the version they ship in.
 const SchemaVersion = 1
 
 // Finding is one CVE that affects one installed target.
@@ -39,6 +41,16 @@ type Finding struct {
 	LastModified  string   `json:"lastModified,omitempty"`
 }
 
+// TargetError records a scan target that could not be scanned — an NVD
+// lookup that failed, for instance. The scan still completes with the
+// targets that did answer; the errors tell a consumer which parts of the
+// system went unchecked.
+type TargetError struct {
+	App     string `json:"app"`
+	Version string `json:"version,omitempty"`
+	Error   string `json:"error"`
+}
+
 // Result is the complete output of a scan.
 type Result struct {
 	// SchemaVersion identifies the --json output format (see SchemaVersion).
@@ -52,6 +64,10 @@ type Result struct {
 	Summary           map[string]int `json:"summary,omitempty"`
 	Risk              RiskAssessment `json:"risk"`
 	Skipped           []string       `json:"skippedApps,omitempty"`
+	// Errors lists the scan targets that failed to scan. A run with errors
+	// is incomplete: those targets were never checked, not
+	// checked-and-clean.
+	Errors []TargetError `json:"errors,omitempty"`
 	// Diff is set when the run compared this scan against a previous one
 	// (--diff). It is omitted otherwise, and is not carried over when a
 	// saved result is loaded — the diff belongs to the run that computed
@@ -307,6 +323,20 @@ func WriteTable(w io.Writer, r *Result, verbose bool) {
 		if verbose {
 			for _, name := range r.Skipped {
 				fmt.Fprintf(w, "  - %s\n", name)
+			}
+		} else {
+			fmt.Fprintln(w, "  (use --verbose to list them)")
+		}
+	}
+	if len(r.Errors) > 0 {
+		fmt.Fprintf(w, "%d target(s) could not be scanned — the results below are incomplete.\n", len(r.Errors))
+		if verbose {
+			for _, e := range r.Errors {
+				target := e.App
+				if e.Version != "" {
+					target += " " + e.Version
+				}
+				fmt.Fprintf(w, "  - %s: %s\n", target, e.Error)
 			}
 		} else {
 			fmt.Fprintln(w, "  (use --verbose to list them)")

@@ -265,6 +265,9 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 	sort.SliceStable(result.Skipped, func(i, j int) bool {
 		return strings.ToLower(result.Skipped[i]) < strings.ToLower(result.Skipped[j])
 	})
+	sort.SliceStable(result.Errors, func(i, j int) bool {
+		return strings.ToLower(result.Errors[i].App) < strings.ToLower(result.Errors[j].App)
+	})
 
 	report.SortFindings(result.Findings)
 	result.Summarize()
@@ -339,6 +342,14 @@ func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Cont
 					// result; a canceled request is not an error worth
 					// printing.
 				case err != nil:
+					// The target went unchecked: record it so the
+					// result — JSON, SARIF, or table — says which
+					// parts of the system were never scanned.
+					result.Errors = append(result.Errors, report.TargetError{
+						App:     t.Name,
+						Version: t.Version,
+						Error:   err.Error(),
+					})
 					emit(Event{Kind: EvTargetDone, Current: current, Total: len(targets),
 						Name: t.Name, Version: t.Version, Err: err})
 				case outcome.skipped:

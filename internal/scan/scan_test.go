@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -318,6 +319,35 @@ func TestRunTargetPoolInterrupted(t *testing.T) {
 	}
 	if notes != 1 {
 		t.Fatalf("notes = %d, want the one interrupted note", notes)
+	}
+}
+
+func TestRunTargetPoolRecordsScanErrors(t *testing.T) {
+	// A target that fails to scan is recorded on the result — the JSON and
+	// SARIF consumers need to know which parts went unchecked — while the
+	// targets that answered still report.
+	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
+		if tg.Name == "bad" {
+			return outcome{}, fmt.Errorf("NVD request failed")
+		}
+		return outcome{findings: []report.Finding{{App: tg.Name, CVEID: "CVE-1"}}}, nil
+	})
+
+	result := &report.Result{}
+	runTargetPool(context.Background(), []Target{
+		{Name: "bad", Version: "1.0"},
+		{Name: "good", Version: "2.0"},
+	}, nil, false, result, func(Event) {})
+
+	if len(result.Findings) != 1 || result.Findings[0].App != "good" {
+		t.Fatalf("findings = %+v, want the good target only", result.Findings)
+	}
+	if len(result.Errors) != 1 {
+		t.Fatalf("errors = %+v, want 1", result.Errors)
+	}
+	if result.Errors[0].App != "bad" || result.Errors[0].Version != "1.0" ||
+		!strings.Contains(result.Errors[0].Error, "NVD request failed") {
+		t.Fatalf("error = %+v", result.Errors[0])
 	}
 }
 

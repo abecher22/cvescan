@@ -183,3 +183,84 @@ func TestSarifVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestSarifFingerprintsAreStableAndDistinct(t *testing.T) {
+	// The fingerprint identifies the CVE, the app, and its version: the
+	// same finding fingerprints the same, a version bump does not.
+	a := sarifFinding("Safari", "26.1", "CVE-1", "CRITICAL", 9.8)
+	b := sarifFinding("Safari", "26.1", "CVE-1", "CRITICAL", 9.8)
+	c := sarifFinding("Safari", "26.2", "CVE-1", "CRITICAL", 9.8)
+	if findingFingerprint(a) != findingFingerprint(b) {
+		t.Fatal("the same finding must fingerprint the same")
+	}
+	if findingFingerprint(a) == findingFingerprint(c) {
+		t.Fatal("a version bump must change the fingerprint")
+	}
+
+	// The fingerprint rides along on every result.
+	r := &Result{Findings: []Finding{a}}
+	r.Summarize()
+	var buf bytes.Buffer
+	if err := WriteSARIF(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Runs []struct {
+			Results []struct {
+				Properties struct {
+					Fingerprints map[string]string `json:"partialFingerprints"`
+				} `json:"properties"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	got := doc.Runs[0].Results[0].Properties.Fingerprints["cvescan/v1"]
+	if got != findingFingerprint(a) {
+		t.Fatalf("result fingerprint = %q, want %q", got, findingFingerprint(a))
+	}
+}
+
+func TestSarifReportsScanErrorsAsNotifications(t *testing.T) {
+	r := &Result{
+		Findings: []Finding{sarifFinding("Safari", "26.1", "CVE-1", "HIGH", 8.0)},
+		Errors: []TargetError{
+			{App: "Docker", Version: "4.36", Error: "NVD request failed after 6 attempts"},
+			{App: "Firefox", Error: "decoding NVD CVE response: unexpected token"},
+		},
+	}
+	r.Summarize()
+	var buf bytes.Buffer
+	if err := WriteSARIF(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Runs []struct {
+			Notifications []struct {
+				Level   string `json:"level"`
+				Message struct {
+					Text string `json:"text"`
+				} `json:"message"`
+			} `json:"notifications"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	notes := doc.Runs[0].Notifications
+	if len(notes) != 2 {
+		t.Fatalf("notifications = %+v, want 2", notes)
+	}
+	for _, n := range notes {
+		if n.Level != "warning" {
+			t.Errorf("notification level = %q, want warning", n.Level)
+		}
+	}
+	if !strings.Contains(notes[0].Message.Text, "Docker 4.36 could not be scanned") {
+		t.Errorf("first notification = %q", notes[0].Message.Text)
+	}
+	if !strings.Contains(notes[1].Message.Text, "Firefox could not be scanned") {
+		t.Errorf("second notification = %q", notes[1].Message.Text)
+	}
+}
