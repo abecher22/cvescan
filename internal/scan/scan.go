@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"cvescan/internal/extensions"
@@ -214,34 +216,103 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		ExtensionsScanned: len(extTargets),
 	}
 
-	for i, t := range targets {
-		if ctx.Err() != nil {
-			emit(Event{Kind: EvNote, Text: "interrupted — reporting what was scanned so far"})
-			break
-		}
-		emit(Event{Kind: EvTargetStart, Current: i + 1, Total: len(targets), Name: t.Name})
-		outcome, err := scanTarget(ctx, client, t, opts.Verbose)
-		if err != nil {
-			emit(Event{Kind: EvTargetDone, Current: i + 1, Total: len(targets),
-				Name: t.Name, Version: t.Version, Err: err})
-			continue
-		}
-		if outcome.skipped {
-			result.Skipped = append(result.Skipped, t.Name)
-			emit(Event{Kind: EvTargetDone, Current: i + 1, Total: len(targets),
-				Name: t.Name, Version: t.Version, Extension: t.Extension, Skipped: true})
-			continue
-		}
-		result.Findings = append(result.Findings, outcome.findings...)
-		emit(Event{Kind: EvTargetDone, Current: i + 1, Total: len(targets),
-			Name: t.Name, Version: t.Version, Extension: t.Extension,
-			Findings: outcome.findings, CPETitle: outcome.cpeTitle})
-	}
+	runTargetPool(ctx, targets, client, opts.Verbose, result, emit)
+
+	// The pool finishes targets in completion order; sorting the skipped
+	// names keeps --json and verbose output deterministic run to run.
+	sort.SliceStable(result.Skipped, func(i, j int) bool {
+		return strings.ToLower(result.Skipped[i]) < strings.ToLower(result.Skipped[j])
+	})
 
 	report.SortFindings(result.Findings)
 	result.Summarize()
 	emit(Event{Kind: EvDone, Result: result})
 	return result, nil
+}
+
+// scanWorkers is the size of the worker pool that scans targets in
+// parallel. The NVD client's token-bucket rate limiter keeps the request
+// rate inside the API's published limits (5 requests per 30s without a key,
+// 50 with one), so a small pool keeps the pipeline full without ever
+// outpacing what NVD allows — surplus workers simply wait for a token.
+const scanWorkers = 4
+
+// runTargetPool scans the targets with a small worker pool. Progress events
+// are emitted as targets start and finish; emit calls and result updates are
+// serialized, so consumers see one event at a time. An interrupted scan
+// reports what was scanned so far.
+func runTargetPool(ctx context.Context, targets []Target, client *nvd.Client, verbose bool, result *report.Result, emit func(Event)) {
+	if len(targets) == 0 {
+		return
+	}
+
+	var (
+		mu       sync.Mutex // serializes emit calls and result updates
+		started  int        // targets picked up by workers
+		finished int        // targets that ran to an outcome
+	)
+	jobs := make(chan int)
+	workers := min(scanWorkers, len(targets))
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				t := targets[i]
+
+				mu.Lock()
+				started++
+				current := started
+				emit(Event{Kind: EvTargetStart, Current: current, Total: len(targets), Name: t.Name})
+				mu.Unlock()
+
+				outcome, err := scanTargetFn(ctx, client, t, verbose)
+
+				mu.Lock()
+				finished++
+				switch {
+				case err != nil && ctx.Err() != nil:
+					// Interrupted: the note below reports the partial
+					// result; a canceled request is not an error worth
+					// printing.
+				case err != nil:
+					emit(Event{Kind: EvTargetDone, Current: current, Total: len(targets),
+						Name: t.Name, Version: t.Version, Err: err})
+				case outcome.skipped:
+					result.Skipped = append(result.Skipped, t.Name)
+					emit(Event{Kind: EvTargetDone, Current: current, Total: len(targets),
+						Name: t.Name, Version: t.Version, Extension: t.Extension, Skipped: true})
+				default:
+					result.Findings = append(result.Findings, outcome.findings...)
+					emit(Event{Kind: EvTargetDone, Current: current, Total: len(targets),
+						Name: t.Name, Version: t.Version, Extension: t.Extension,
+						Findings: outcome.findings, CPETitle: outcome.cpeTitle})
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+
+	go func() {
+		defer close(jobs)
+		for i := range targets {
+			select {
+			case jobs <- i:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	wg.Wait()
+
+	if ctx.Err() != nil && finished < len(targets) {
+		emit(Event{Kind: EvNote, Text: "interrupted — reporting what was scanned so far"})
+	}
 }
 
 // HeadlessEmitter renders scan events the way the CLI always has: spinner
@@ -425,6 +496,10 @@ func extensionBreakdown(exts []extensions.Extension) string {
 func CPEAccepted(appleApp bool, vendor string) bool {
 	return !appleApp || strings.EqualFold(vendor, "apple")
 }
+
+// scanTargetFn is the per-target scan function. It is a var so tests can
+// stub it without touching the NVD API.
+var scanTargetFn = scanTarget
 
 func scanTarget(ctx context.Context, client *nvd.Client, t Target, verbose bool) (outcome, error) {
 	part, vendor, product := t.Part, t.Vendor, t.Product

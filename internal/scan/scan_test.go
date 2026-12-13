@@ -2,10 +2,15 @@ package scan
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"cvescan/internal/extensions"
 	"cvescan/internal/inventory"
+	"cvescan/internal/nvd"
+	"cvescan/internal/report"
 )
 
 func TestCPEAccepted(t *testing.T) {
@@ -89,5 +94,125 @@ func TestUseTUI(t *testing.T) {
 	}
 	if !UseTUI(Options{TUI: true}, false) {
 		t.Fatal("--tui forces TUI even without TTY")
+	}
+}
+
+// stubScanTargets replaces the per-target scan with a canned outcome for
+// the duration of the test.
+func stubScanTargets(t *testing.T, fn func(ctx context.Context, client *nvd.Client, t Target, verbose bool) (outcome, error)) {
+	old := scanTargetFn
+	scanTargetFn = fn
+	t.Cleanup(func() { scanTargetFn = old })
+}
+
+func TestRunTargetPoolProcessesEveryTarget(t *testing.T) {
+	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
+		time.Sleep(time.Millisecond) // let the workers interleave
+		if tg.Name == "app03" || tg.Name == "app07" {
+			return outcome{skipped: true}, nil
+		}
+		return outcome{findings: []report.Finding{{App: tg.Name, CVEID: "CVE-" + tg.Name}}}, nil
+	})
+
+	targets := make([]Target, 12)
+	for i := range targets {
+		targets[i] = Target{Name: fmt.Sprintf("app%02d", i), Version: "1.0"}
+	}
+
+	var (
+		mu            sync.Mutex
+		starts, dones int
+		result        = &report.Result{}
+	)
+	runTargetPool(context.Background(), targets, nil, false, result, func(e Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch e.Kind {
+		case EvTargetStart:
+			starts++
+		case EvTargetDone:
+			dones++
+		}
+	})
+
+	if starts != 12 || dones != 12 {
+		t.Fatalf("events: %d starts, %d dones — want 12 of each", starts, dones)
+	}
+	if len(result.Findings) != 10 {
+		t.Fatalf("findings = %d, want 10 (12 targets, 2 skipped)", len(result.Findings))
+	}
+	// The pool may finish targets in any order, but every target must be
+	// represented exactly once.
+	seen := make(map[string]int, len(result.Findings))
+	for _, f := range result.Findings {
+		seen[f.App]++
+	}
+	for i := range targets {
+		if targets[i].Name == "app03" || targets[i].Name == "app07" {
+			continue
+		}
+		if seen[targets[i].Name] != 1 {
+			t.Fatalf("target %q seen %d times, want 1", targets[i].Name, seen[targets[i].Name])
+		}
+	}
+}
+
+func TestRunTargetPoolInterrupted(t *testing.T) {
+	stubScanTargets(t, func(context.Context, *nvd.Client, Target, bool) (outcome, error) {
+		t.Error("a cancelled scan must not start new targets")
+		return outcome{}, nil
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var notes int
+	result := &report.Result{}
+	runTargetPool(ctx, []Target{{Name: "a", Version: "1"}, {Name: "b", Version: "1"}}, nil, false, result,
+		func(e Event) {
+			if e.Kind == EvNote {
+				notes++
+			}
+		})
+
+	if len(result.Findings) != 0 {
+		t.Fatalf("interrupted scan reported %d findings, want none", len(result.Findings))
+	}
+	if notes != 1 {
+		t.Fatalf("notes = %d, want the one interrupted note", notes)
+	}
+}
+
+func TestExecuteSortsSkippedDeterministically(t *testing.T) {
+	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
+		switch tg.Name {
+		case "zeta", "delta":
+			return outcome{skipped: true}, nil
+		default:
+			return outcome{findings: []report.Finding{{App: tg.Name, CVEID: "CVE-1", Severity: "LOW", Score: 3.0}}}, nil
+		}
+	})
+
+	apps := []inventory.App{
+		{Name: "zeta", Version: "1.0", Path: "/Applications/Zeta.app"},
+		{Name: "alpha", Version: "2.0", Path: "/Applications/Alpha.app"},
+		{Name: "delta", Version: "3.0", Path: "/Applications/Delta.app"},
+		{Name: "beta", Version: "4.0", Path: "/Applications/Beta.app"},
+	}
+	result, err := Execute(context.Background(), Options{
+		Inventory:    &inventory.Bundle{Apps: apps},
+		NoOS:         true,
+		NoExtensions: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Findings) != 2 {
+		t.Fatalf("findings = %d, want 2", len(result.Findings))
+	}
+	// Completion order varies between runs; the reported skipped list must
+	// not.
+	if len(result.Skipped) != 2 || result.Skipped[0] != "delta" || result.Skipped[1] != "zeta" {
+		t.Fatalf("skipped = %v, want [delta zeta] sorted", result.Skipped)
 	}
 }

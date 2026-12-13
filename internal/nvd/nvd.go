@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cvescan/internal/version"
@@ -223,10 +224,15 @@ func (c *diskCache) get(key string, ttl time.Duration) ([]byte, bool) {
 	return data, true
 }
 
+// cacheSeq makes cache temp filenames unique, so concurrent workers that
+// fetch the same URL never write the same temp file.
+var cacheSeq atomic.Uint64
+
 func (c *diskCache) set(key string, data []byte) {
 	p := c.path(key)
-	tmp := p + ".tmp"
-	if os.WriteFile(tmp, data, 0o644) != nil {
+	tmp := fmt.Sprintf("%s.%d.tmp", p, cacheSeq.Add(1))
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		_ = os.Remove(tmp)
 		return
 	}
 	_ = os.Rename(tmp, p)
