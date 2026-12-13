@@ -61,7 +61,10 @@ make build   # builds ./bin/cvescan
 
 Responses are cached on disk in `~/Library/Caches/cvescan` (CPE dictionary
 for 30 days, CVE data for 24 hours), so repeat scans are fast and need far
-fewer API calls.
+fewer API calls. Scan targets are processed by a small worker pool (four at
+a time); the NVD client's rate limiter keeps the request rate inside the
+API's published limits, so the pool speeds a scan up without ever outpacing
+what NVD allows.
 
 ## Risk score
 
@@ -109,6 +112,10 @@ go build -o bin/cvescan ./cmd/cvescan
 
 # Open a previously saved --json result in the TUI, without scanning
 ./bin/cvescan --load results.json
+
+# Exit non-zero (code 2) when anything HIGH or worse is found —
+# for cron jobs and CI gates
+./bin/cvescan --json --fail-on high > results.json
 ```
 
 Progress and diagnostics go to **stderr**, so `--json > file` stays clean. On
@@ -128,6 +135,7 @@ is piped) it falls back to a per-app progress list.
 | `--no-tui` | off | Print the table instead of opening the TUI |
 | `--load` | — | Load a saved `--json` result instead of scanning |
 | `--refresh` | off | Ignore cached NVD responses |
+| `--fail-on` | — | Exit non-zero when a finding reaches this severity: `critical`, `high`, `medium`, `low` |
 | `--api-key` | `$NVD_API_KEY` | NVD API key |
 | `--timeout` | 90s | Per-request HTTP timeout |
 | `--verbose` | off | Show skipped apps and the CPE each app resolved to |
@@ -322,7 +330,7 @@ The main pane is the table of CVE findings, with severity color-coded
 CVE: affected app and version, affected range, published/modified dates,
 CVSS score, vector, and version, the full description, and every reference
 URL. `--json` output carries the same detail (references, CVSS vector,
-last-modified).
+last-modified), plus a `schemaVersion` field identifying the output format.
 
 Pressing `s` opens the **installed software** screen: every application and
 Homebrew formula (the same set the scan targets, plus bundles under
@@ -401,4 +409,13 @@ names the app's CPE product **and** covers the installed version:
 
 ## Exit code
 
-`0` on a successful scan (findings or not).
+| Code | Meaning |
+| --- | --- |
+| `0` | the scan succeeded and no finding reached the `--fail-on` threshold |
+| `1` | the scan failed (bad flag, NVD error, …) |
+| `2` | `--fail-on` was reached: at least one finding is at or above the requested severity |
+
+Without `--fail-on`, a successful scan always exits `0`, findings or not.
+With it, the threshold is checked on whatever result the run ends with — a
+fresh scan or a `--load`ed file — and applies to TUI sessions too: quitting
+the TUI still exits with the code the findings earned.

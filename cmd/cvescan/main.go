@@ -15,10 +15,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,6 +30,15 @@ import (
 	"cvescan/internal/ui"
 	"cvescan/internal/version"
 )
+
+// exitFailOn is the exit code for a scan that reached the --fail-on
+// severity threshold — distinct from 1 (a failed run), so scripts can tell
+// "this machine is vulnerable" from "the scan did not run".
+const exitFailOn = 2
+
+// errFailOnThreshold marks a run whose findings reached the --fail-on
+// threshold; main maps it to exitFailOn.
+var errFailOnThreshold = errors.New("--fail-on threshold reached")
 
 func main() {
 	var opts scan.Options
@@ -41,6 +52,7 @@ func main() {
 	flag.BoolVar(&opts.NoTUI, "no-tui", false, "print the table instead of opening the TUI")
 	flag.StringVar(&opts.Load, "load", "", "load a saved --json scan result instead of scanning")
 	flag.StringVar(&opts.AppsFilter, "apps", "", "comma-separated terms; only scan apps whose name contains one of them")
+	flag.StringVar(&opts.FailOn, "fail-on", "", "exit non-zero when a finding reaches this severity (critical, high, medium, low)")
 	flag.StringVar(&opts.APIKey, "api-key", os.Getenv("NVD_API_KEY"), "NVD API key (defaults to $NVD_API_KEY)")
 	flag.DurationVar(&opts.Timeout, "timeout", 90*time.Second, "timeout for a single NVD request")
 	flag.BoolVar(&opts.Verbose, "verbose", false, "show extra detail (skipped apps, resolved CPEs)")
@@ -57,11 +69,18 @@ func main() {
 
 	if err := run(ctx, opts); err != nil {
 		fmt.Fprintln(os.Stderr, "cvescan:", err)
+		if errors.Is(err, errFailOnThreshold) {
+			os.Exit(exitFailOn)
+		}
 		os.Exit(1)
 	}
 }
 
 func run(ctx context.Context, opts scan.Options) error {
+	if err := validateFailOn(opts.FailOn); err != nil {
+		return err
+	}
+
 	if scan.UseTUI(opts, ui.StdoutIsTerminal()) {
 		var initial *report.Result
 		if opts.Load != "" {
@@ -71,7 +90,11 @@ func run(ctx context.Context, opts scan.Options) error {
 			}
 			initial = loaded
 		}
-		return tui.Run(ctx, opts, initial)
+		result, err := tui.Run(ctx, opts, initial)
+		if err != nil {
+			return err
+		}
+		return failOnExit(result, opts.FailOn)
 	}
 
 	if opts.Load != "" {
@@ -80,10 +103,13 @@ func run(ctx context.Context, opts scan.Options) error {
 			return err
 		}
 		if opts.JSONOut {
-			return report.WriteJSON(os.Stdout, result, opts.Verbose)
+			if err := report.WriteJSON(os.Stdout, result, opts.Verbose); err != nil {
+				return err
+			}
+		} else {
+			report.WriteTable(os.Stdout, result, opts.Verbose)
 		}
-		report.WriteTable(os.Stdout, result, opts.Verbose)
-		return nil
+		return failOnExit(result, opts.FailOn)
 	}
 
 	spin := ui.NewSpinner(!opts.Verbose)
@@ -95,8 +121,43 @@ func run(ctx context.Context, opts scan.Options) error {
 	}
 
 	if opts.JSONOut {
-		return report.WriteJSON(os.Stdout, result, opts.Verbose)
+		if err := report.WriteJSON(os.Stdout, result, opts.Verbose); err != nil {
+			return err
+		}
+	} else {
+		report.WriteTable(os.Stdout, result, opts.Verbose)
 	}
-	report.WriteTable(os.Stdout, result, opts.Verbose)
-	return nil
+	return failOnExit(result, opts.FailOn)
+}
+
+// validateFailOn rejects --fail-on values that are not a severity band.
+func validateFailOn(band string) error {
+	if band == "" {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(band)) {
+	case "critical", "high", "medium", "low":
+		return nil
+	}
+	return fmt.Errorf("invalid --fail-on %q: want critical, high, medium, or low", band)
+}
+
+// failOnExit reports whether the result holds a finding at or above the
+// --fail-on severity band. A threshold hit is wrapped in
+// errFailOnThreshold so main can exit distinctly from a failed run.
+func failOnExit(result *report.Result, band string) error {
+	if band == "" || result == nil {
+		return nil
+	}
+	hits := 0
+	for _, f := range result.Findings {
+		if report.SeverityAtLeast(f.Severity, band) {
+			hits++
+		}
+	}
+	if hits == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w — %d finding(s) at or above %s severity",
+		errFailOnThreshold, hits, strings.ToUpper(band))
 }

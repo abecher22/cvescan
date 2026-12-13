@@ -1928,7 +1928,10 @@ func padCell(s string, w int) string {
 
 // Run runs the interactive scanner. When initial is non-nil, the TUI
 // opens that saved result instead of scanning; R rescans from scratch.
-func Run(ctx context.Context, opts scan.Options, initial *report.Result) error {
+// It returns the result the session ended with — the loaded one, or the
+// one the last scan produced — so callers can act on it (e.g. --fail-on)
+// once the TUI has quit.
+func Run(ctx context.Context, opts scan.Options, initial *report.Result) (*report.Result, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -1947,6 +1950,12 @@ func Run(ctx context.Context, opts scan.Options, initial *report.Result) error {
 	}
 
 	p := tea.NewProgram(m, tea.WithAltScreen())
-	_, err := p.Run()
-	return err
+	final, err := p.Run()
+	if err != nil {
+		return nil, err
+	}
+	if tm, ok := final.(tuiModel); ok {
+		return tm.result, nil
+	}
+	return nil, nil
 }

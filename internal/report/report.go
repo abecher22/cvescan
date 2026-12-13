@@ -12,6 +12,11 @@ import (
 	"cvescan/internal/nvd"
 )
 
+// SchemaVersion identifies the --json output format. It is stamped on
+// every JSON cvescan writes and back-filled when older files are loaded,
+// so consumers can tell which shape a document has.
+const SchemaVersion = 1
+
 // Finding is one CVE that affects one installed target.
 type Finding struct {
 	App        string `json:"app"`
@@ -34,6 +39,9 @@ type Finding struct {
 
 // Result is the complete output of a scan.
 type Result struct {
+	// SchemaVersion identifies the --json output format (see SchemaVersion).
+	SchemaVersion int `json:"schemaVersion"`
+
 	ScanTime          time.Time      `json:"scanTime"`
 	OSVersion         string         `json:"osVersion"`
 	AppsScanned       int            `json:"appsScanned"`
@@ -202,6 +210,17 @@ func severityRank(s string) int {
 	}
 }
 
+// SeverityAtLeast reports whether a severity label reaches the named band
+// (critical, high, medium, or low), matched case-insensitively. An unknown
+// band or an unranked severity (NONE, missing) never matches.
+func SeverityAtLeast(severity, band string) bool {
+	need := severityRank(strings.ToUpper(strings.TrimSpace(band)))
+	if need == 0 {
+		return false
+	}
+	return severityRank(severity) >= need
+}
+
 // SortFindings orders findings by severity, then app name, then score, then
 // CVE ID.
 func SortFindings(findings []Finding) {
@@ -329,6 +348,8 @@ func WriteTable(w io.Writer, r *Result, verbose bool) {
 // writeJSON prints the machine-readable report.
 func WriteJSON(w io.Writer, r *Result, verbose bool) error {
 	out := *r
+	// The JSON declares the schema of the document being written.
+	out.SchemaVersion = SchemaVersion
 	if out.Findings == nil {
 		out.Findings = []Finding{}
 	}
@@ -364,6 +385,9 @@ func Load(path string) (*Result, error) {
 	var result Result
 	if err := json.Unmarshal(data, &result); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	if result.SchemaVersion == 0 {
+		result.SchemaVersion = SchemaVersion // written before schemaVersion existed
 	}
 	SortFindings(result.Findings)
 	result.Summarize()

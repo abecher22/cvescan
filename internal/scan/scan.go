@@ -32,6 +32,7 @@ type Options struct {
 	NoTUI        bool
 	Load         string
 	AppsFilter   string
+	FailOn       string
 	APIKey       string
 	Timeout      time.Duration
 	Verbose      bool
@@ -210,6 +211,7 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 	}
 
 	result := &report.Result{
+		SchemaVersion:     report.SchemaVersion,
 		ScanTime:          time.Now().UTC(),
 		OSVersion:         osVersion,
 		AppsScanned:       appCount,

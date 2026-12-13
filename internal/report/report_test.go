@@ -1,9 +1,13 @@
 package report
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func closeEnough(a, b float64) bool {
@@ -125,5 +129,106 @@ func TestSortFindingsOrdersBySeverityThenApp(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("order = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestSeverityAtLeast(t *testing.T) {
+	cases := []struct {
+		severity, band string
+		want           bool
+	}{
+		{"CRITICAL", "critical", true},
+		{"HIGH", "high", true},
+		{"HIGH", "critical", false},
+		{"MEDIUM", "medium", true},
+		{"LOW", "low", true},
+		{"LOW", "medium", false},
+		{"NONE", "low", false},    // unranked severities never match
+		{"", "low", false},        // missing severity never matches
+		{"HIGH", "banana", false}, // unknown band matches nothing
+		{"HIGH", " HIGH ", true},  // trimmed and case-insensitive
+	}
+	for _, c := range cases {
+		if got := SeverityAtLeast(c.severity, c.band); got != c.want {
+			t.Errorf("SeverityAtLeast(%q, %q) = %v, want %v", c.severity, c.band, got, c.want)
+		}
+	}
+}
+
+func TestWriteJSONStampsSchemaVersion(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, &Result{}, false); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		SchemaVersion int `json:"schemaVersion"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.SchemaVersion != SchemaVersion {
+		t.Fatalf("schemaVersion = %d, want %d", doc.SchemaVersion, SchemaVersion)
+	}
+}
+
+func TestLoadBackFillsSchemaVersion(t *testing.T) {
+	// Results saved before schemaVersion existed must load with the current
+	// version stamped in, like the legacy macOSVersion key.
+	data := []byte(`{"scanTime":"2026-05-14T10:15:11Z","osVersion":"26.1","findings":[]}`)
+	path := filepath.Join(t.TempDir(), "results.json")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SchemaVersion != SchemaVersion {
+		t.Fatalf("SchemaVersion = %d, want %d", res.SchemaVersion, SchemaVersion)
+	}
+	// A file that already declares a version keeps it.
+	data = []byte(`{"schemaVersion":7,"scanTime":"2026-05-14T10:15:11Z","findings":[]}`)
+	path = filepath.Join(t.TempDir(), "results.json")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SchemaVersion != 7 {
+		t.Fatalf("SchemaVersion = %d, want 7 (the file's own)", res.SchemaVersion)
+	}
+}
+
+func TestFindJSONOutputRoundTrips(t *testing.T) {
+	// The --json document must carry everything --load needs to restore a
+	// session: findings, risk, and the schema marker.
+	in := &Result{
+		ScanTime:  time.Now().UTC(),
+		OSVersion: "26.1",
+		Findings:  []Finding{{App: "Safari", AppVersion: "26.1", CVEID: "CVE-2026-0001", Severity: "HIGH", Score: 7.5}},
+	}
+	in.Summarize()
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, in, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `"schemaVersion"`) {
+		t.Fatal("JSON output is missing schemaVersion")
+	}
+	path := filepath.Join(t.TempDir(), "results.json")
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Findings) != 1 || out.Findings[0].CVEID != "CVE-2026-0001" {
+		t.Fatalf("round trip lost the finding: %+v", out.Findings)
+	}
+	if out.SchemaVersion != SchemaVersion {
+		t.Fatalf("SchemaVersion = %d, want %d", out.SchemaVersion, SchemaVersion)
 	}
 }
