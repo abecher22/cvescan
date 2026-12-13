@@ -1,0 +1,471 @@
+// Package scan orchestrates inventory, NVD lookups, and version matching.
+package scan
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"cvescan/internal/extensions"
+	"cvescan/internal/identity"
+	"cvescan/internal/inventory"
+	"cvescan/internal/match"
+	"cvescan/internal/nvd"
+	"cvescan/internal/report"
+	"cvescan/internal/ui"
+)
+
+// Options holds CLI / scan configuration.
+type Options struct {
+	JSONOut      bool
+	Refresh      bool
+	All          bool
+	NoOS         bool
+	NoExtensions bool
+	TUI          bool
+	NoTUI        bool
+	Load         string
+	AppsFilter   string
+	APIKey       string
+	Timeout      time.Duration
+	Verbose      bool
+	// Inventory is a pre-enumerated picture of installed software (the TUI
+	// shares one startup pass between the scan and the software screen).
+	// When nil, Execute enumerates the inventory itself.
+	Inventory *inventory.Bundle
+}
+
+// Target is one thing to scan: an application, the OS, or an extension.
+type Target struct {
+	Name    string
+	Version string
+	// Path is the app bundle location, used for the developer cross-check.
+	Path string
+	// AppleApp marks Apple system applications. They may only match
+	// Apple-vendor CPEs; a non-Apple match is a name collision.
+	AppleApp bool
+	// Extension marks browser extensions.
+	Extension bool
+	// QueryName is the name CPE resolution searches for when it differs
+	// from the display name: Homebrew's versioned formulae ("openssl@3")
+	// resolve as their upstream product ("openssl").
+	QueryName string
+	// Part/Vendor/Product are preset for the built-in macOS target; apps
+	// get theirs resolved through the CPE dictionary at scan time.
+	Part    string
+	Vendor  string
+	Product string
+}
+
+type outcome struct {
+	findings []report.Finding
+	skipped  bool
+	cpeTitle string
+}
+
+// EventKind discriminates the progress messages Execute emits.
+type EventKind int
+
+const (
+	EvPhase       EventKind = iota // a phase is beginning
+	EvNote                         // informational note
+	EvTargetStart                  // a target is about to be scanned
+	EvTargetDone                   // a target finished
+	EvDone                         // the whole scan finished; Result is set
+	EvError                        // the scan failed
+)
+
+// Event is one progress message of a scan. The headless path renders
+// events exactly as the CLI always has; the TUI consumes them while it runs.
+type Event struct {
+	Kind EventKind
+	// Text is the phase/note text. Plain is the line printed when no
+	// spinner renders ("" prints nothing).
+	Text  string
+	Plain string
+
+	// EvTargetStart / EvTargetDone
+	Current   int
+	Total     int
+	Name      string
+	Version   string
+	Extension bool
+	Findings  []report.Finding
+	Skipped   bool
+	CPETitle  string
+	Err       error
+
+	// EvDone
+	Result *report.Result
+}
+
+// UseTUI reports whether the interactive TUI should open: by default on a
+// terminal, unless --json or --no-tui was given. --tui forces it.
+func UseTUI(opts Options, stdoutTTY bool) bool {
+	return !opts.JSONOut && !opts.NoTUI && (opts.TUI || stdoutTTY)
+}
+
+// Execute performs the full scan, reporting progress through emit (a nil
+// emit discards it). The returned result is sorted and summarized.
+func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Result, error) {
+	if emit == nil {
+		emit = func(Event) {}
+	}
+
+	var apps []inventory.App
+	var exts []extensions.Extension
+	if opts.Inventory != nil {
+		// The caller enumerated the inventory already; reuse it.
+		apps = opts.Inventory.Apps
+		exts = opts.Inventory.Extensions
+	} else {
+		emit(Event{Kind: EvPhase,
+			Text:  "Enumerating installed applications…",
+			Plain: enumerationHint(),
+		})
+		var err error
+		apps, err = inventory.ListApplications(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		known := make(map[string]bool, len(apps))
+		for _, a := range apps {
+			known[strings.ToLower(a.Name)] = true
+		}
+		extra, err := inventory.DiskApplications(ctx, known)
+		if err != nil {
+			emit(Event{Kind: EvNote, Text: fmt.Sprintf("warning: disk enumeration failed: %v", err)})
+		} else if len(extra) > 0 {
+			if opts.Verbose {
+				names := make([]string, len(extra))
+				for i, a := range extra {
+					names[i] = a.Name
+				}
+				emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: added %d app(s) missing from system_profiler: %s", len(extra), strings.Join(names, ", "))})
+			}
+			apps = append(apps, extra...)
+		}
+
+		if brew := inventory.HomebrewApplications(ctx); len(brew) > 0 {
+			apps = append(apps, brew...)
+			if opts.Verbose {
+				emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: added %d Homebrew formula(s)", len(brew))})
+			}
+		}
+	}
+
+	osVersion, err := inventory.OSVersion(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	targets, appCount := buildTargets(ctx, apps, osVersion, opts, emit)
+	if appCount == 0 && !opts.NoOS {
+		emit(Event{Kind: EvNote, Text: "note: no applications matched the --apps filter"})
+	}
+
+	var extTargets []Target
+	if !opts.NoExtensions {
+		if opts.Inventory == nil {
+			emit(Event{Kind: EvPhase, Text: "Enumerating browser extensions…"})
+			exts = extensions.List()
+		}
+		if len(exts) > 0 {
+			appNames := make(map[string]bool, len(apps))
+			for _, a := range apps {
+				appNames[strings.ToLower(strings.TrimSpace(a.Name))] = true
+			}
+			var extCollided []extensions.Extension
+			extTargets, extCollided = BuildExtensionTargets(exts, appNames)
+			emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: found %d browser extension(s)%s", len(exts), extensionBreakdown(exts))})
+			if len(extCollided) > 0 {
+				emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: %d extension(s) not scanned — their name matches an installed app, so the NVD CPE would be ambiguous", len(extCollided))})
+				if opts.Verbose {
+					for _, e := range extCollided {
+						emit(Event{Kind: EvNote, Text: fmt.Sprintf("  - %s (%s %s)", e.Name, e.Browser, e.Version)})
+					}
+				}
+			}
+			targets = append(targets, extTargets...)
+		}
+	}
+
+	client := nvd.NewClient(opts.APIKey, opts.Refresh, opts.Timeout)
+	if opts.APIKey == "" {
+		cacheDir, err := os.UserCacheDir()
+		if err != nil {
+			cacheDir = os.TempDir()
+		}
+		emit(Event{Kind: EvNote, Text: "note: no NVD API key set — the public API allows 5 requests per 30s,\n" +
+			"      so a full scan is slow on first run. Set NVD_API_KEY (free at\n" +
+			"      https://nvd.nist.gov/developers/request-an-api-key) for ~10x speed.\n" +
+			"      Results are cached in " + filepath.Join(cacheDir, "cvescan") + " for future runs."})
+	}
+
+	result := &report.Result{
+		ScanTime:          time.Now().UTC(),
+		OSVersion:         osVersion,
+		AppsScanned:       appCount,
+		ExtensionsScanned: len(extTargets),
+	}
+
+	for i, t := range targets {
+		if ctx.Err() != nil {
+			emit(Event{Kind: EvNote, Text: "interrupted — reporting what was scanned so far"})
+			break
+		}
+		emit(Event{Kind: EvTargetStart, Current: i + 1, Total: len(targets), Name: t.Name})
+		outcome, err := scanTarget(ctx, client, t, opts.Verbose)
+		if err != nil {
+			emit(Event{Kind: EvTargetDone, Current: i + 1, Total: len(targets),
+				Name: t.Name, Version: t.Version, Err: err})
+			continue
+		}
+		if outcome.skipped {
+			result.Skipped = append(result.Skipped, t.Name)
+			emit(Event{Kind: EvTargetDone, Current: i + 1, Total: len(targets),
+				Name: t.Name, Version: t.Version, Extension: t.Extension, Skipped: true})
+			continue
+		}
+		result.Findings = append(result.Findings, outcome.findings...)
+		emit(Event{Kind: EvTargetDone, Current: i + 1, Total: len(targets),
+			Name: t.Name, Version: t.Version, Extension: t.Extension,
+			Findings: outcome.findings, CPETitle: outcome.cpeTitle})
+	}
+
+	report.SortFindings(result.Findings)
+	result.Summarize()
+	emit(Event{Kind: EvDone, Result: result})
+	return result, nil
+}
+
+// HeadlessEmitter renders scan events the way the CLI always has: spinner
+// text on a terminal, plain progress lines when stderr is piped.
+func HeadlessEmitter(spin *ui.Spinner, opts Options) func(Event) {
+	return func(e Event) {
+		switch e.Kind {
+		case EvPhase:
+			spin.Update(e.Text)
+			if spin.Active() {
+				spin.Start()
+			} else if e.Plain != "" {
+				fmt.Fprintln(os.Stderr, e.Plain)
+			}
+		case EvNote:
+			spin.Line("%s", e.Text)
+		case EvTargetStart:
+			spin.Update(fmt.Sprintf("Scanning %d/%d — %s", e.Current, e.Total, e.Name))
+		case EvTargetDone:
+			kind := ""
+			if e.Extension {
+				kind = " (extension)"
+			}
+			if e.Err != nil {
+				spin.Line("[%d/%d] %s %s — error: %v", e.Current, e.Total, e.Name, e.Version, e.Err)
+				return
+			}
+			if e.Skipped {
+				if opts.Verbose {
+					spin.Line("[%d/%d] %s %s%s — no CPE match in NVD", e.Current, e.Total, e.Name, e.Version, kind)
+				}
+				return
+			}
+			status := "clean"
+			if len(e.Findings) > 0 {
+				status = fmt.Sprintf("%d finding(s)", len(e.Findings))
+			}
+			switch {
+			case opts.Verbose && e.CPETitle != "":
+				spin.Line("[%d/%d] %s %s%s (as %q) — %s", e.Current, e.Total, e.Name, e.Version, kind, e.CPETitle, status)
+			case opts.Verbose:
+				spin.Line("[%d/%d] %s %s%s — %s", e.Current, e.Total, e.Name, e.Version, kind, status)
+			case !spin.Active():
+				spin.Line("[%d/%d] %s %s — %s", e.Current, e.Total, e.Name, e.Version, status)
+			}
+		}
+	}
+}
+
+// enumerationHint is the plain-text phase message for the inventory pass:
+// system_profiler is the slow part on a Mac; the dpkg database is instant.
+func enumerationHint() string {
+	if runtime.GOOS == "darwin" {
+		return "Enumerating installed applications (system_profiler, this can take a minute)…"
+	}
+	return "Enumerating installed applications…"
+}
+
+func buildTargets(ctx context.Context, apps []inventory.App, osVersion string, opts Options, emit func(Event)) ([]Target, int) {
+	var targets []Target
+	if !opts.NoOS {
+		switch runtime.GOOS {
+		case "darwin":
+			// The built-in OS target is the Mac itself.
+			targets = append(targets, Target{
+				Name:    "macOS",
+				Version: osVersion,
+				Part:    "o",
+				Vendor:  "apple",
+				Product: "macos",
+			})
+		case "linux":
+			// Linux scans the running kernel; NVD writes kernel CVEs
+			// against the upstream version.
+			kv, err := inventory.KernelVersion(ctx)
+			if err != nil {
+				emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: skipping the kernel target: %v", err)})
+				break
+			}
+			targets = append(targets, Target{
+				Name:    "Linux kernel",
+				Version: kv,
+				Part:    "o",
+				Vendor:  "linux",
+				Product: "linux_kernel",
+			})
+		}
+	}
+
+	scanned := inventory.SelectScanTargets(apps, opts.All)
+	if opts.AppsFilter != "" {
+		terms := SplitTerms(opts.AppsFilter)
+		var kept []inventory.App
+		matched := make(map[string]bool)
+		for _, a := range scanned {
+			lname := strings.ToLower(a.Name)
+			for _, term := range terms {
+				if strings.Contains(lname, term) {
+					kept = append(kept, a)
+					matched[term] = true
+					break
+				}
+			}
+		}
+		for _, term := range terms {
+			if !matched[term] {
+				emit(Event{Kind: EvNote, Text: fmt.Sprintf("warning: --apps term %q matched no installed app", term)})
+			}
+		}
+		scanned = kept
+	}
+
+	for _, a := range scanned {
+		appleApp := a.Source == "apple" || strings.HasPrefix(a.Path, "/System/")
+		target := Target{
+			Name:     a.Name,
+			Version:  a.Version,
+			Path:     a.Path,
+			AppleApp: appleApp,
+		}
+		if a.Source == "homebrew" {
+			// "openssl@3" resolves as "openssl"; the installed version
+			// disambiguates the product's version track.
+			if name, _, ok := strings.Cut(a.Name, "@"); ok {
+				target.QueryName = name
+			}
+		}
+		targets = append(targets, target)
+	}
+	return targets, len(scanned)
+}
+
+// SplitTerms splits a comma-separated --apps filter into lowercased terms.
+func SplitTerms(s string) []string {
+	var terms []string
+	for _, part := range strings.Split(s, ",") {
+		if t := strings.ToLower(strings.TrimSpace(part)); t != "" {
+			terms = append(terms, t)
+		}
+	}
+	return terms
+}
+
+// BuildExtensionTargets turns enumerated browser extensions into scan
+// targets. Extensions whose name matches an installed application are
+// excluded. The excluded ones are returned separately for reporting.
+func BuildExtensionTargets(exts []extensions.Extension, appNames map[string]bool) (targets []Target, collided []extensions.Extension) {
+	for _, e := range exts {
+		if appNames[strings.ToLower(strings.TrimSpace(e.Name))] {
+			collided = append(collided, e)
+			continue
+		}
+		targets = append(targets, Target{
+			Name:      e.Name,
+			Version:   e.Version,
+			Path:      e.Path,
+			Extension: true,
+		})
+	}
+	return targets, collided
+}
+
+func extensionBreakdown(exts []extensions.Extension) string {
+	counts := make(map[string]int)
+	var order []string
+	for _, e := range exts {
+		if counts[e.Browser] == 0 {
+			order = append(order, e.Browser)
+		}
+		counts[e.Browser]++
+	}
+	parts := make([]string, 0, len(order))
+	for _, b := range order {
+		parts = append(parts, fmt.Sprintf("%s %d", b, counts[b]))
+	}
+	return " (" + strings.Join(parts, ", ") + ")"
+}
+
+// CPEAccepted reports whether a resolved CPE vendor is acceptable for a
+// target. Apple system applications may only match Apple-vendor CPEs.
+func CPEAccepted(appleApp bool, vendor string) bool {
+	return !appleApp || strings.EqualFold(vendor, "apple")
+}
+
+func scanTarget(ctx context.Context, client *nvd.Client, t Target, verbose bool) (outcome, error) {
+	part, vendor, product := t.Part, t.Vendor, t.Product
+	title := ""
+	if part == "" {
+		name := t.Name
+		if t.QueryName != "" {
+			name = t.QueryName
+		}
+		info, err := client.ResolveCPE(ctx, name, match.NormalizeVersion(t.Version))
+		if err != nil {
+			return outcome{}, err
+		}
+		if info == nil {
+			return outcome{skipped: true}, nil
+		}
+		if !CPEAccepted(t.AppleApp, info.Vendor) {
+			return outcome{skipped: true}, nil
+		}
+		if t.Extension && nvd.TitleMatchScore(strings.ToLower(info.Title), strings.ToLower(t.Name)) < 4 {
+			return outcome{skipped: true}, nil
+		}
+		if !t.AppleApp && t.Path != "" && !identity.VendorPlausiblyMatchesApp(t.Path, info.Vendor) {
+			return outcome{skipped: true}, nil
+		}
+		part, vendor, product, title = info.Part, info.Vendor, info.Product, info.Title
+	}
+
+	cves, err := client.FetchCVEsForProduct(ctx, part, vendor, product)
+	if err != nil {
+		return outcome{}, err
+	}
+
+	prod := match.ProductTarget{Part: part, Vendor: vendor, Product: product, Platform: runtime.GOOS}
+	installed := match.NormalizeVersion(t.Version)
+
+	var findings []report.Finding
+	for _, cve := range cves {
+		if affected, rng := match.ConfigurationsAffect(cve.Configurations, prod, installed); affected {
+			findings = append(findings, report.BuildFinding(t.Name, t.Version, t.Extension, cve, rng))
+		}
+	}
+	return outcome{findings: findings, cpeTitle: title}, nil
+}

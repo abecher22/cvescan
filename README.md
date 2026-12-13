@@ -1,0 +1,378 @@
+# cvescan
+
+A single-binary CLI that detects known CVEs affecting software installed on
+your machine (macOS and Linux), using the [NVD](https://nvd.nist.gov/developers)
+(National Vulnerability Database) API. Results open in an interactive
+k9s-style TUI; pass `--no-tui` (or pipe the output) for the plain table, or
+`--json` for machine-readable output.
+
+## How it works
+
+1. **Inventory** — enumerates installed applications with
+   `system_profiler SPApplicationsDataType` (on Linux the inventory comes
+   from the distro package manager — see [Linux support](#linux-support)),
+   then fills gaps by scanning the
+   standard app directories on disk (`/Applications`,
+   `/System/Applications`, …). Recent macOS hides system-protected bundles
+   like Safari from `system_profiler` (and hosts them behind symlinks into
+   `/System/Cryptexes/...`), so the disk pass matters. Homebrew formulae —
+   software `system_profiler` never reports — come from `brew list`; see
+   [Homebrew formulae](#homebrew-formulae). The macOS version itself comes
+   from `sw_vers`. Browser extensions live inside the browsers rather than
+   in `/Applications`, so they are enumerated separately from the profile
+   directories — see [Browser extensions](#browser-extensions).
+2. **CPE resolution** — maps each app name to a product in the NVD CPE
+   dictionary (e.g. `Safari` → `cpe:2.3:a:apple:safari`). Candidates are
+   scored by title match, and the installed version is used to disambiguate
+   products that share a name but live on different version tracks — this
+   is what keeps Docker Desktop (4.x) from inheriting Docker Engine (18.x)
+   CVEs. Apps with no plausible CPE are skipped and reported.
+3. **CVE fetch** — pulls every CVE that references the product via the NVD
+   API's `virtualMatchString` query, with pagination.
+4. **Local version matching** — evaluates each CVE's `cpeMatch` version
+   ranges (`versionStartIncluding`, `versionEndExcluding`, …) against the
+   version you actually have installed, so results are version-accurate
+   rather than keyword noise.
+
+Responses are cached on disk in `~/Library/Caches/cvescan` (CPE dictionary
+for 30 days, CVE data for 24 hours), so repeat scans are fast and need far
+fewer API calls.
+
+## Risk score
+
+Every scan ends with an overall **system risk score** (0–100) and a level,
+using industry-standard conventions:
+
+- Each finding carries its **CVSS** base score (FIRST.org), the standard
+  metric for vulnerability severity.
+- The system's risk is anchored to its **worst finding** — the same model
+  scanners such as Nessus, Qualys, and OpenVAS use when they assign a host a
+  single risk factor. The worst CVSS is rescaled to 0–100 (`score = CVSS × 10`).
+- The level is the CVSS qualitative band of that worst finding:
+  **CRITICAL** ≥ 9.0, **HIGH** ≥ 7.0, **MEDIUM** ≥ 4.0, **LOW** > 0.
+
+The score appears at the **end** of the text report, in the TUI **header
+banner** (right side), and as a `risk` object in `--json` output (`score`,
+`level`, `worstCve`, `worstApp`). In the TUI it updates live as findings are
+confirmed.
+
+## Usage
+
+```sh
+cd cvescan
+go build -o bin/cvescan ./cmd/cvescan
+# or: make build
+
+# Scan everything (opens the TUI; --no-tui prints the plain table instead)
+./bin/cvescan
+
+# Only specific apps (substring match, comma-separated)
+./bin/cvescan --apps safari,chrome,docker
+
+# Machine-readable output (always headless)
+./bin/cvescan --json > results.json
+
+# Plain table in a terminal
+./bin/cvescan --no-tui
+
+# Include every bundle system_profiler reports (helper tools, plugins, …)
+./bin/cvescan --all
+
+# Force re-fetch, ignoring the cache
+./bin/cvescan --refresh
+
+# Open a previously saved --json result in the TUI, without scanning
+./bin/cvescan --load results.json
+```
+
+Progress and diagnostics go to **stderr**, so `--json > file` stays clean. On
+a terminal, progress is shown as a spinner; with `--verbose` (or when stderr
+is piped) it falls back to a per-app progress list.
+
+### Flags
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--json` | off | Print results as JSON instead of a table |
+| `--apps` | all | Comma-separated terms; only scan apps whose name contains one |
+| `--all` | off | Include everything, not just the user-facing applications |
+| `--no-os` | off | Skip the built-in OS target (macOS, Linux kernel) |
+| `--no-extensions` | off | Skip browser extension scanning |
+| `--tui` | auto | Open the interactive TUI (default when stdout is a terminal) |
+| `--no-tui` | off | Print the table instead of opening the TUI |
+| `--load` | — | Load a saved `--json` result instead of scanning |
+| `--refresh` | off | Ignore cached NVD responses |
+| `--api-key` | `$NVD_API_KEY` | NVD API key |
+| `--timeout` | 90s | Per-request HTTP timeout |
+| `--verbose` | off | Show skipped apps and the CPE each app resolved to |
+| `--version` | off | Print the cvescan version and exit |
+
+## NVD API key (recommended)
+
+Without a key the API allows **5 requests per 30 seconds**, which makes a
+first full scan slow (roughly an hour for ~200 apps; results are cached
+afterwards). With a free key the limit is **50 requests per 30 seconds**
+(~10x faster).
+
+Request a key at <https://nvd.nist.gov/developers/request-an-api-key>, then:
+
+```sh
+export NVD_API_KEY=your-key-here
+./bin/cvescan
+```
+
+## AI recommendations (optional)
+
+The TUI detail pane always shows **rule-based remediation tips** derived from
+the finding (affected version range, Apple vs third-party, browser
+extensions, and so on).
+
+Press **`a`** in the detail pane to ask an AI agent for additional
+Mac-specific suggestions. Choose a provider with `CVESCAN_AI_PROVIDER`:
+
+| Value | Backend | Requirements |
+| --- | --- | --- |
+| `auto` (default) | First available: xAI → ChatGPT → Gemini → Claude → OpenCode | see rows below |
+| `xai` / `spacexsi` | [SpaceXSI / xAI](https://docs.x.ai) Chat Completions | `XAI_API_KEY` |
+| `chatgpt` / `openai` | [OpenAI](https://platform.openai.com/docs) Chat Completions | `OPENAI_API_KEY` |
+| `gemini` / `google` | [Gemini](https://ai.google.dev/gemini-api/docs) `generateContent` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) |
+| `claude` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI | `claude` on `PATH` |
+| `opencode` | [OpenCode](https://opencode.ai) CLI | `opencode` on `PATH` |
+
+Optional model overrides: `OPENAI_MODEL` (default `gpt-4o-mini`),
+`GEMINI_MODEL` (default `gemini-2.0-flash`).
+
+```sh
+# xAI (HTTP API)
+export CVESCAN_AI_PROVIDER=xai
+export XAI_API_KEY=your-key-here
+
+# or ChatGPT / OpenAI
+export CVESCAN_AI_PROVIDER=chatgpt
+export OPENAI_API_KEY=your-key-here
+
+# or Gemini
+export CVESCAN_AI_PROVIDER=gemini
+export GEMINI_API_KEY=your-key-here
+
+# or Claude Code CLI
+export CVESCAN_AI_PROVIDER=claude
+
+# or OpenCode CLI
+export CVESCAN_AI_PROVIDER=opencode
+
+./bin/cvescan
+```
+
+AI answers are **advisory** — verify before applying changes. Responses are
+cached under `~/Library/Caches/cvescan/remediate` for seven days (keyed by
+provider, CVE, app, version, and affected range). Press **esc** while a
+request is in flight to cancel it. Without a usable provider, rule-based tips
+still appear; only the on-demand AI step is unavailable.
+
+## Browser extensions
+
+Browser extensions are not application bundles, so `system_profiler` never
+reports them. cvescan enumerates them separately, from the profile
+directories browsers keep — `~/Library/Application Support` on a Mac, the
+XDG config directory and the Firefox profile roots on Linux:
+
+- **Chromium-family browsers** — Chrome (and Canary/Dev/Beta), Chromium,
+  Edge, Brave, Vivaldi, Opera, DuckDuckGo, Arc: every
+  `<profile>/Extensions/<id>/<version>` with a readable `manifest.json`.
+  Names are resolved through the extension's `_locales` files when the
+  manifest uses a `__MSG_…__` reference, and the version comes from the
+  manifest (the version directory carries a Chrome revision suffix).
+- **Firefox** — every profile under `Firefox/Profiles`, with add-ons read
+  from the profile's `extensions/` directory (`.xpi` archives and unpacked
+  directories).
+- **On Linux** — the Chromium family is read from `~/.config` (or
+  `$XDG_CONFIG_HOME`): Chrome and its channels, Chromium, Edge and its
+  channels, Brave, Vivaldi, Opera. Firefox is read from all three profile
+  roots: the native install (`~/.mozilla/firefox`), the Ubuntu snap
+  (`~/snap/firefox/common/.mozilla/firefox`), and the flatpak install.
+
+The same extension found in several profiles or version folders is
+enumerated once, at its highest version.
+
+Each extension is then scanned like any other app: its name is resolved to
+a CPE in the NVD dictionary and its version is checked against the CVE
+ranges. Two rules keep the results honest, because the NVD has almost no
+CPEs for browser extensions and the ones it has describe host applications:
+
+- An extension whose name matches an installed application is **skipped**
+  (the CPE for that name describes the application, so matching it would
+  misattribute the application's CVEs to the extension). macOS also
+  registers some Chrome Web Applications (installed PWAs) as applications,
+  so a few extensions appear in both inventories; those are skipped on the
+  extension side, and `--all` scans them through the application inventory.
+- An extension only accepts an **exact** CPE title match; partial matches
+  are treated as "no CPE".
+
+Extensions that produce findings carry `"extension": true` in `--json`
+output. Pass `--no-extensions` to skip them entirely.
+
+Known gaps: Safari extensions are installed and managed by the App Store
+and have no reliable on-disk representation, so they are not covered;
+extensions Chrome keeps only in packed form (policy-installed components in
+`extensions_crx_cache`) are not parsed; Firefox profiles outside the
+default `Profiles/` directory are not followed.
+
+## Homebrew formulae
+
+Homebrew installs a lot of software that `system_profiler` never reports:
+the CLI tools and libraries under the brew prefix (`/opt/homebrew` on Apple
+Silicon, `/usr/local` on Intel). cvescan enumerates them with
+`brew list --versions --formula` and scans them like any other application:
+
+- The formula name is kept as brew spells it (`openssl@3`), but CPE
+  resolution searches for the upstream product (`openssl`) — the installed
+  version then disambiguates the product's version track, the same way it
+  does for applications.
+- The version is reduced to the upstream form: a trailing Homebrew
+  packaging revision is dropped (`3.5.1_1` is reported as `3.5.1`), because
+  NVD CPE ranges are written against the upstream version. The full
+  version, revision included, names the Cellar directory used for the
+  installed-date lookup.
+- Cask apps are not enumerated separately: they install into
+  `/Applications` and are already covered by the bundle passes.
+- Enumeration is best-effort: when `brew` is missing or reports nothing,
+  the scan proceeds without it. Formulae with no CPE in the NVD dictionary
+  are reported as skipped, like applications.
+
+## Linux support
+
+cvescan runs on the major Linux distributions. The inventory comes from the
+distro's package manager — whichever of these is installed, in this order:
+
+- **Debian and Ubuntu** (and derivatives): the dpkg database, keeping only
+  installed packages.
+- **Fedora, RHEL, openSUSE** (and derivatives): `rpm -qa`.
+- **Arch** (and derivatives): `pacman -Q`.
+
+It is the same best-effort, no-root approach as everywhere else:
+
+- Packaged versions are reduced to the upstream form NVD CPE ranges are
+  written against: dpkg's `[epoch:]upstream[-revision]` and Arch's
+  `[epoch:]pkgver-pkgrel` lose their epoch and packaging revision
+  (`3.0.13-0ubuntu3.1` is reported as `3.0.13`); rpm's version field is
+  already upstream. The same reduction Homebrew formulae get.
+- Every installed package is a scan target — on Linux the package database
+  *is* the inventory. Narrow a run with `--apps`.
+- The OS version comes from `/etc/os-release` (`Ubuntu 24.04.3 LTS`).
+- The running kernel is scanned as the OS target — NVD's `linux_kernel`
+  CPE family, matched against the upstream version from `uname -r`
+  (`6.8.0-52-generic` is matched as `6.8.0`).
+- Linuxbrew works like on a Mac: formulae under the brew prefix are
+  enumerated and scanned too.
+
+Not covered yet: snap- and flatpak-installed applications, and the
+clipboard/open helpers in the TUI.
+
+## TUI
+
+cvescan opens a k9s-style full-screen interface by default, behind an
+animated intro banner that any key skips. The scan already runs while the
+banner plays — its progress shows along the bottom of the intro screen.
+The header carries the cvescan logo with the version and tagline in small
+print and the overall risk score on the right (it collapses to a one-line
+title on narrow terminals). Progress streams through the status line while
+findings stream into the table as
+they are confirmed; the table is kept sorted by severity, then app name,
+while it builds.
+`--load results.json` opens a previously saved `--json` result instead,
+without scanning. Pressing `R` restarts the scan from scratch at any point
+— a scan in progress is cancelled, and the on-disk NVD cache makes a
+restart cheap.
+
+The TUI opens only when stdout is a terminal; `--json`, `--no-tui`, and
+piped or redirected output always stay headless, so `--json > file` and
+cron jobs behave exactly as before. `--tui` forces the TUI even when the
+output is piped.
+
+The main pane is the table of CVE findings, with severity color-coded
+(CRITICAL magenta, HIGH red, MEDIUM yellow, LOW blue). Pressing `enter` (or
+`d`) on a row opens a detail pane with everything the scan kept about that
+CVE: affected app and version, affected range, published/modified dates,
+CVSS score, vector, and version, the full description, and every reference
+URL. `--json` output carries the same detail (references, CVSS vector,
+last-modified).
+
+Pressing `s` opens the **installed software** screen: every application and
+Homebrew formula (the same set the scan targets, plus bundles under
+`~/Applications`) and every browser extension, each with its version and
+installed date (the bundle's creation time on this machine). One
+enumeration pass runs in the background at startup and is shared by the
+scan and this screen — the list is cached for the session, so the screen
+opens instantly, with or without `--load`; press `R` there to re-enumerate
+it. Sort with `n` (name), `v` (version), `d` (installed date), or `t`
+(type) — press the same key again to reverse the direction — and press `e`
+to show only browser extensions. `/` filters this screen's list,
+independently of the findings filter.
+
+Keys (k9s conventions):
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, `↑`/`↓` | move |
+| `g` / `G` | top / bottom |
+| `ctrl-d` / `ctrl-u`, `pgdn` / `pgup` | half page / page |
+| `/` | filter (CVE, app, version, severity, affected range) |
+| `s` | installed software screen |
+| `R` | rescan from scratch (cancels a scan in progress) |
+| `enter` / `d` | open CVE details |
+| `y` | yank the selected CVE as JSON (system clipboard) |
+| `?` | help |
+| `esc` | clear the filter; go back from details/help/software |
+| `q`, `ctrl-c` | quit |
+
+On the software screen: `n` / `v` / `d` / `t` sort by name / version /
+installed date / type (press again to reverse), `e` toggles a
+browser-extensions-only view, and `R` re-enumerates the list.
+
+## What counts as a match
+
+A CVE is reported for an installed app when one of its `cpeMatch` entries
+names the app's CPE product **and** covers the installed version:
+
+- **Bounded ranges** (`versionStartIncluding` / `versionEndExcluding` / …)
+  are evaluated with a numeric, component-wise version comparison.
+- **Pinned versions** in the criteria must equal the installed version.
+- **Unconstrained entries** (wildcard or `-` version with no bounds) are
+  *not* reported when the installed version is known. NVD data cannot
+  establish applicability for them — they are almost always pre-2002
+  artifacts or paired "fixed in" markers (e.g. CVE-2024-54559 carries both
+  a correct `<15.2` entry and a stray unconstrained one). When the version
+  is unknown, such entries are reported as "all versions" instead.
+- **`vulnerable: false` entries** mark fixed configurations and never
+  match. (NVD's own server-side matcher appears to ignore this flag; we
+  side with the data's semantics.)
+- Configuration trees with AND/OR operators are evaluated conservatively:
+  operands referring to products we did not resolve count as false, so an
+  AND node can under-report impact that depends on other software.
+
+## Limitations
+
+- **CPE coverage**: not every Mac app has a CPE in the NVD dictionary (many
+  Apple system components don't). Those are reported as skipped. Browser
+  extensions are even sparser in the dictionary; they are enumerated and
+  matched best-effort — see [Browser extensions](#browser-extensions).
+- **Version-track and platform ambiguity in NVD data**: a product's CPE
+  family sometimes spans versioning schemes or platforms — e.g. the
+  DuckDuckGo browser CPE family covers iOS/Android version numbers, so
+  iOS CVEs can be attributed to the Mac app by pure version comparison.
+  The `AFFECTED` range and description usually make this visible; use your
+  judgment (and `--json`) when triaging.
+- **Version matching** uses a component-wise numeric/lexicographic
+  comparison of dot-separated versions. Exotic versioning schemes may match
+  imperfectly.
+- **Distro-backported kernel fixes** are invisible to upstream version
+  matching: NVD writes kernel CVEs against upstream versions, so a distro
+  kernel carrying backported fixes for an older branch can still be
+  reported as affected by those CVEs.
+- **First-run scan time** is dominated by NVD rate limits; see the API key
+  note above.
+
+## Exit code
+
+`0` on a successful scan (findings or not).

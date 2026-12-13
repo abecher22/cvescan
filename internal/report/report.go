@@ -1,0 +1,371 @@
+package report
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"cvescan/internal/nvd"
+)
+
+// Finding is one CVE that affects one installed target.
+type Finding struct {
+	App        string `json:"app"`
+	AppVersion string `json:"appVersion"`
+	// Extension marks findings whose target is a browser extension rather
+	// than an application.
+	Extension     bool     `json:"extension,omitempty"`
+	CVEID         string   `json:"cveId"`
+	Severity      string   `json:"severity"`
+	Score         float64  `json:"score"`
+	AffectedRange string   `json:"affectedRange"`
+	Description   string   `json:"description"`
+	Reference     string   `json:"reference,omitempty"`
+	References    []string `json:"references,omitempty"`
+	CVSSVector    string   `json:"cvssVector,omitempty"`
+	CVSSVersion   string   `json:"cvssVersion,omitempty"`
+	Published     string   `json:"published,omitempty"`
+	LastModified  string   `json:"lastModified,omitempty"`
+}
+
+// Result is the complete output of a scan.
+type Result struct {
+	ScanTime          time.Time      `json:"scanTime"`
+	OSVersion         string         `json:"osVersion"`
+	AppsScanned       int            `json:"appsScanned"`
+	ExtensionsScanned int            `json:"extensionsScanned"`
+	Findings          []Finding      `json:"findings"`
+	Summary           map[string]int `json:"summary,omitempty"`
+	Risk              RiskAssessment `json:"risk"`
+	Skipped           []string       `json:"skippedApps,omitempty"`
+}
+
+// UnmarshalJSON accepts the osVersion key and the macOSVersion key that
+// earlier releases saved, so --load keeps reporting older files
+// consistently.
+func (r *Result) UnmarshalJSON(data []byte) error {
+	type plain Result // avoids the method's recursion
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	*r = Result(p)
+	if r.OSVersion == "" {
+		var legacy struct {
+			MacOSVersion string `json:"macOSVersion"`
+		}
+		if err := json.Unmarshal(data, &legacy); err == nil {
+			r.OSVersion = legacy.MacOSVersion
+		}
+	}
+	return nil
+}
+
+// RiskAssessment is the overall security-risk posture of the scanned system,
+// derived from the findings using industry-standard conventions (see
+// assessRisk).
+type RiskAssessment struct {
+	// Score is the overall risk on a 0-100 scale, where 100 is the worst
+	// possible. It is the worst finding's CVSS base score rescaled to 0-100.
+	Score float64 `json:"score"`
+	// Level is the CVSS qualitative band of the worst finding: CRITICAL,
+	// HIGH, MEDIUM, LOW, or NONE when there are no findings.
+	Level string `json:"level"`
+	// WorstCVE and WorstApp identify the finding the score is anchored to.
+	WorstCVE string `json:"worstCve,omitempty"`
+	WorstApp string `json:"worstApp,omitempty"`
+}
+
+// buildFinding converts an NVD CVE that matched a target into a Finding.
+func BuildFinding(app, appVersion string, extension bool, cve nvd.CVE, affectedRange string) Finding {
+	metric := bestMetric(cve)
+	return Finding{
+		App:           app,
+		AppVersion:    appVersion,
+		Extension:     extension,
+		CVEID:         cve.ID,
+		Severity:      metric.Severity,
+		Score:         metric.Score,
+		AffectedRange: affectedRange,
+		Description:   englishDescription(cve),
+		Reference:     firstReference(cve),
+		References:    allReferences(cve),
+		CVSSVector:    metric.Vector,
+		CVSSVersion:   metric.Version,
+		Published:     cve.Published,
+		LastModified:  cve.LastModified,
+	}
+}
+
+// allReferences returns every reference URL of a CVE.
+func allReferences(cve nvd.CVE) []string {
+	if len(cve.References) == 0 {
+		return nil
+	}
+	refs := make([]string, 0, len(cve.References))
+	for _, r := range cve.References {
+		refs = append(refs, r.URL)
+	}
+	return refs
+}
+
+// cvssInfo is the most informative CVSS metric of a CVE.
+type cvssInfo struct {
+	Score    float64
+	Severity string
+	Vector   string
+	Version  string
+}
+
+// bestMetric picks the most informative CVSS metric available for a CVE,
+// preferring CVSS 4.0, then 3.1, 3.0, then 2.0. A "Primary" metric is
+// preferred over vendor-supplied "Secondary" ones.
+func bestMetric(cve nvd.CVE) cvssInfo {
+	for _, key := range []string{"cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"} {
+		metrics := cve.Metrics[key]
+		if len(metrics) == 0 {
+			continue
+		}
+		m := metrics[0]
+		for _, candidate := range metrics {
+			if strings.EqualFold(candidate.Type, "Primary") {
+				m = candidate
+				break
+			}
+		}
+		severity := strings.ToUpper(strings.TrimSpace(m.CVSSData.BaseSeverity))
+		if severity == "" {
+			severity = severityFromScore(m.CVSSData.BaseScore)
+		}
+		return cvssInfo{
+			Score:    m.CVSSData.BaseScore,
+			Severity: severity,
+			Vector:   m.CVSSData.VectorString,
+			Version:  m.CVSSData.Version,
+		}
+	}
+	return cvssInfo{Severity: "NONE"}
+}
+
+// severityFromScore derives a severity label from a CVSS base score, used
+// when the data source omits one (e.g. CVSS 4.0).
+func severityFromScore(s float64) string {
+	switch {
+	case s >= 9.0:
+		return "CRITICAL"
+	case s >= 7.0:
+		return "HIGH"
+	case s >= 4.0:
+		return "MEDIUM"
+	case s > 0:
+		return "LOW"
+	default:
+		return "NONE"
+	}
+}
+
+func englishDescription(cve nvd.CVE) string {
+	for _, d := range cve.Descriptions {
+		if d.Lang == "en" {
+			return d.Value
+		}
+	}
+	if len(cve.Descriptions) > 0 {
+		return cve.Descriptions[0].Value
+	}
+	return ""
+}
+
+func firstReference(cve nvd.CVE) string {
+	if len(cve.References) == 0 {
+		return ""
+	}
+	return cve.References[0].URL
+}
+
+func severityRank(s string) int {
+	switch strings.ToUpper(s) {
+	case "CRITICAL":
+		return 4
+	case "HIGH":
+		return 3
+	case "MEDIUM":
+		return 2
+	case "LOW":
+		return 1
+	default:
+		return 0
+	}
+}
+
+// SortFindings orders findings by severity, then app name, then score, then
+// CVE ID.
+func SortFindings(findings []Finding) {
+	sort.SliceStable(findings, func(i, j int) bool {
+		a, b := findings[i], findings[j]
+		if ri, rj := severityRank(a.Severity), severityRank(b.Severity); ri != rj {
+			return ri > rj
+		}
+		if ai, bi := strings.ToLower(a.App), strings.ToLower(b.App); ai != bi {
+			return ai < bi
+		}
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		return a.CVEID < b.CVEID
+	})
+}
+
+func (r *Result) Summarize() {
+	r.Summary = make(map[string]int)
+	for _, f := range r.Findings {
+		r.Summary[f.Severity]++
+	}
+	r.Risk = AssessRisk(r.Findings)
+}
+
+// assessRisk computes the system's overall risk from its findings, using
+// industry-standard conventions:
+//
+//   - CVSS (FIRST.org) is the standard metric for scoring a vulnerability,
+//     and every finding carries its CVSS base score (0.0-10.0).
+//   - A system's single risk figure is anchored to its worst vulnerability —
+//     the convention scanners such as Nessus, Qualys, and OpenVAS use when
+//     they assign a host one "risk factor". The worst CVSS is rescaled to a
+//     0-100 score (score = CVSS * 10).
+//   - The level is the CVSS qualitative band of that worst finding:
+//     CRITICAL >= 9.0, HIGH >= 7.0, MEDIUM >= 4.0, LOW > 0, NONE = 0.
+//
+// With no findings the system scores 0 / NONE.
+func AssessRisk(findings []Finding) RiskAssessment {
+	if len(findings) == 0 {
+		return RiskAssessment{Score: 0, Level: "NONE"}
+	}
+	worst := findings[0]
+	for _, f := range findings[1:] {
+		if f.Score > worst.Score {
+			worst = f
+		}
+	}
+	score := worst.Score * 10
+	if score > 100 {
+		score = 100
+	}
+	return RiskAssessment{
+		Score:    score,
+		Level:    severityFromScore(worst.Score),
+		WorstCVE: worst.CVEID,
+		WorstApp: worst.App,
+	}
+}
+
+// writeTable prints a human-readable report.
+func WriteTable(w io.Writer, r *Result, verbose bool) {
+	fmt.Fprintf(w, "cvescan — %s\n", r.ScanTime.Local().Format("2006-01-02 15:04 MST"))
+	extSeg := ""
+	if r.ExtensionsScanned > 0 {
+		extSeg = fmt.Sprintf(" | %d extensions scanned", r.ExtensionsScanned)
+	}
+	osSeg := ""
+	if r.OSVersion != "" {
+		osSeg = r.OSVersion + " | "
+	}
+	fmt.Fprintf(w, "%s%d apps scanned%s | %d findings\n\n", osSeg, r.AppsScanned, extSeg, len(r.Findings))
+
+	if len(r.Findings) == 0 {
+		fmt.Fprintln(w, "No known CVEs matched the installed software.")
+	} else {
+		appW, verW := len("APP"), len("VERSION")
+		for _, f := range r.Findings {
+			if len(f.App) > appW {
+				appW = len(f.App)
+			}
+			if len(f.AppVersion) > verW {
+				verW = len(f.AppVersion)
+			}
+		}
+		fmt.Fprintf(w, "%-8s  %5s  %-*s  %-*s  %-16s  %s\n",
+			"SEVERITY", "SCORE", appW, "APP", verW, "VERSION", "CVE", "AFFECTED")
+		for _, f := range r.Findings {
+			fmt.Fprintf(w, "%-8s  %5.1f  %-*s  %-*s  %-16s  %s\n",
+				f.Severity, f.Score, appW, f.App, verW, f.AppVersion, f.CVEID, f.AffectedRange)
+			if f.Description != "" {
+				fmt.Fprintf(w, "          %s\n", truncate(f.Description, 100))
+			}
+		}
+	}
+
+	if len(r.Summary) > 0 {
+		var parts []string
+		for _, sev := range []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"} {
+			if n := r.Summary[sev]; n > 0 {
+				parts = append(parts, fmt.Sprintf("%d %s", n, strings.ToLower(sev)))
+			}
+		}
+		fmt.Fprintf(w, "\nSummary: %s\n", strings.Join(parts, ", "))
+	}
+	if len(r.Skipped) > 0 {
+		fmt.Fprintf(w, "%d items had no matching CPE in the NVD dictionary.\n", len(r.Skipped))
+		if verbose {
+			for _, name := range r.Skipped {
+				fmt.Fprintf(w, "  - %s\n", name)
+			}
+		} else {
+			fmt.Fprintln(w, "  (use --verbose to list them)")
+		}
+	}
+
+	// The overall risk score is the headline result, so it comes last.
+	fmt.Fprintf(w, "\nSYSTEM RISK SCORE: %.0f/100 (%s)\n", r.Risk.Score, r.Risk.Level)
+	if r.Risk.WorstCVE != "" {
+		fmt.Fprintf(w, "worst finding: %s in %s\n", r.Risk.WorstCVE, r.Risk.WorstApp)
+	}
+}
+
+// writeJSON prints the machine-readable report.
+func WriteJSON(w io.Writer, r *Result, verbose bool) error {
+	out := *r
+	if out.Findings == nil {
+		out.Findings = []Finding{}
+	}
+	if !verbose {
+		out.Skipped = nil
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(out)
+}
+
+func truncate(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= n {
+		return s
+	}
+	// Truncate at a word boundary when possible.
+	cut := strings.LastIndex(s[:n], " ")
+	if cut < n/2 {
+		cut = n
+	}
+	return strings.TrimSpace(s[:cut]) + "…"
+}
+
+// Load reads a scan result previously written with --json. Findings are
+// re-sorted and the summary re-derived so an older file still reports
+// consistently.
+func Load(path string) (*Result, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	var result Result
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	SortFindings(result.Findings)
+	result.Summarize()
+	return &result, nil
+}

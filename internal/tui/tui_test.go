@@ -1,0 +1,799 @@
+package tui
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"cvescan/internal/inventory"
+	"cvescan/internal/nvd"
+	"cvescan/internal/remediate"
+	"cvescan/internal/report"
+	"cvescan/internal/scan"
+	"cvescan/internal/version"
+)
+
+func sampleFindings() []report.Finding {
+	return []report.Finding{
+		{
+			App: "Safari", AppVersion: "18.0", CVEID: "CVE-2026-0001",
+			Severity: "CRITICAL", Score: 9.8, AffectedRange: "<18.1",
+			Description:  "A critical issue.",
+			Published:    "2026-05-14T10:15:11.123",
+			LastModified: "2026-05-20T09:00:00Z",
+			References:   []string{"https://example.org/1", "https://example.org/2"},
+			Reference:    "https://example.org/1",
+			CVSSVector:   "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+			CVSSVersion:  "3.1",
+		},
+		{
+			App: "Chrome", AppVersion: "120.0", CVEID: "CVE-2026-0002",
+			Severity: "MEDIUM", Score: 5.0, AffectedRange: "<121.0",
+			Description: "A medium issue.",
+			Published:   "2026-07-01T00:00:00Z",
+		},
+	}
+}
+
+func TestFilterFindings(t *testing.T) {
+	fs := sampleFindings()
+	if got := filterFindings(fs, ""); len(got) != 2 {
+		t.Fatalf("empty filter: %d", len(got))
+	}
+	got := filterFindings(fs, "safari")
+	if len(got) != 1 || got[0].CVEID != "CVE-2026-0001" {
+		t.Fatalf("safari filter: %+v", got)
+	}
+	got = filterFindings(fs, "CRITICAL")
+	if len(got) != 1 || got[0].Severity != "CRITICAL" {
+		t.Fatalf("severity filter: %+v", got)
+	}
+}
+
+func TestHandleScanEventSortsWhileStreaming(t *testing.T) {
+	m := newTUIModel(nil)
+	m.width, m.height = 120, 40
+	// Stream the MEDIUM finding first, then the CRITICAL one: the table
+	// must reorder as findings arrive, not only when the scan ends.
+	updated, _ := m.Update(scanMsg{seq: m.scanSeq, ev: scan.Event{Kind: scan.EvTargetDone, Current: 1, Total: 2,
+		Name: "Chrome", Version: "120.0", Findings: sampleFindings()[1:]}})
+	m = updated.(tuiModel)
+	if len(m.rows) != 1 || m.rows[0].Severity != "MEDIUM" {
+		t.Fatalf("first stream: %+v", m.rows)
+	}
+	updated, _ = m.Update(scanMsg{seq: m.scanSeq, ev: scan.Event{Kind: scan.EvTargetDone, Current: 2, Total: 2,
+		Name: "Safari", Version: "18.0", Findings: sampleFindings()[:1]}})
+	m = updated.(tuiModel)
+	if len(m.rows) != 2 || m.rows[0].Severity != "CRITICAL" || m.rows[0].CVEID != "CVE-2026-0001" {
+		t.Fatalf("rows not sorted by severity while streaming: %+v", m.rows)
+	}
+}
+
+func TestNewTUIModelLoadsInitial(t *testing.T) {
+	initial := &report.Result{Findings: sampleFindings(), OSVersion: "26.1"}
+	m := newTUIModel(initial)
+	if !m.scanDone || len(m.rows) != 2 {
+		t.Fatalf("model = done=%v rows=%d", m.scanDone, len(m.rows))
+	}
+}
+
+func TestHandleScanEventStreamsFindings(t *testing.T) {
+	m := newTUIModel(nil)
+	m.width, m.height = 120, 40
+	updated, _ := m.Update(scanMsg{seq: m.scanSeq, ev: scan.Event{Kind: scan.EvTargetDone, Current: 1, Total: 3,
+		Name: "Safari", Version: "18.0", Findings: sampleFindings()[:1]}})
+	m = updated.(tuiModel)
+	if len(m.findings) != 1 {
+		t.Fatalf("findings after target done: %d", len(m.findings))
+	}
+	updated, _ = m.Update(scanMsg{seq: m.scanSeq, ev: scan.Event{Kind: scan.EvDone, Result: &report.Result{
+		Findings: sampleFindings(), OSVersion: "26.1",
+	}}})
+	m = updated.(tuiModel)
+	if !m.scanDone || len(m.rows) != 2 {
+		t.Fatalf("after done: done=%v rows=%d", m.scanDone, len(m.rows))
+	}
+}
+
+func TestRescanRestartsScan(t *testing.T) {
+	started := make(chan struct{})
+	old := scanRunner
+	scanRunner = func(ctx context.Context, opts scan.Options, emit func(scan.Event)) error {
+		emit(scan.Event{Kind: scan.EvDone, Result: &report.Result{Findings: sampleFindings()}})
+		close(started)
+		return nil
+	}
+	t.Cleanup(func() { scanRunner = old })
+
+	// A loaded result has no live feed; R starts one.
+	m := newTUIModel(&report.Result{Findings: sampleFindings(), OSVersion: "26.1"})
+	m.width, m.height = 120, 40
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	m = updated.(tuiModel)
+	if cmd == nil {
+		t.Fatal("expected a rearm command after rescan")
+	}
+	if len(m.findings) != 0 || m.scanDone || m.result != nil {
+		t.Fatal("rescan should clear the previous result")
+	}
+	<-started
+
+	// The new feed's done event repopulates the table.
+	msg := cmd()
+	sm, ok := msg.(scanMsg)
+	if !ok || sm.seq != m.scanSeq {
+		t.Fatalf("msg = %#v (seq %d)", msg, m.scanSeq)
+	}
+	// An event from a superseded run is ignored.
+	stale := scanMsg{seq: m.scanSeq - 1, ev: scan.Event{Kind: scan.EvDone,
+		Result: &report.Result{Findings: sampleFindings()[:1]}}}
+	updated, _ = m.Update(stale)
+	if after := updated.(tuiModel); after.scanDone {
+		t.Fatal("stale event should be ignored")
+	}
+	updated, _ = m.Update(sm)
+	m = updated.(tuiModel)
+	if !m.scanDone || len(m.findings) != 2 {
+		t.Fatalf("after rescan events: done=%v findings=%d", m.scanDone, len(m.findings))
+	}
+}
+
+func TestRescanCancelsPreviousRun(t *testing.T) {
+	canceled := make(chan struct{})
+	var once sync.Once
+	old := scanRunner
+	scanRunner = func(ctx context.Context, opts scan.Options, emit func(scan.Event)) error {
+		<-ctx.Done()
+		once.Do(func() { close(canceled) })
+		return ctx.Err()
+	}
+	t.Cleanup(func() { scanRunner = old })
+
+	m := newTUIModel(nil)
+	m.width, m.height = 120, 40
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	m = updated.(tuiModel)
+	// R again restarts: the first run's context is cancelled.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	m = updated.(tuiModel)
+	if m.scanSeq != 2 {
+		t.Fatalf("scanSeq = %d, want 2", m.scanSeq)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("previous scan run was not cancelled")
+	}
+	if m.scanCancel != nil {
+		m.scanCancel() // let the second run's goroutine exit
+	}
+}
+
+func TestCursorMovement(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 120, 40
+	m.moveCursor(1)
+	if m.cursor != 1 {
+		t.Fatalf("cursor=%d", m.cursor)
+	}
+	m.moveCursor(10)
+	if m.cursor != 1 {
+		t.Fatalf("cursor should clamp to last row, got %d", m.cursor)
+	}
+}
+
+func TestDetailContentIncludesFields(t *testing.T) {
+	f := sampleFindings()[0]
+	rules := []string{"Upgrade Safari past 18.1 if available."}
+	out, linkLine := detailContent(f, 80, 0, rules, nil)
+	for _, want := range []string{"CVE-2026-0001", "CRITICAL", "Safari", "Published", "References", "https://example.org/1", "Recommendations", "Upgrade Safari"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("detail missing %q in:\n%s", want, out)
+		}
+	}
+	if linkLine < 0 {
+		t.Fatal("expected a focused link line")
+	}
+	// Selected link should carry an OSC 8 hyperlink wrapper.
+	if !strings.Contains(out, "\x1b]8;;https://example.org/1\x1b\\") {
+		t.Fatal("expected OSC 8 hyperlink for focused reference")
+	}
+}
+
+func TestOpenDetailShowsRuleTips(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 100, 40
+	m.mode = tuiDetail
+	m.openDetail()
+	if len(m.ruleTips) == 0 {
+		t.Fatal("expected rule tips")
+	}
+	view := m.View()
+	if !strings.Contains(view, "Recommendations") {
+		t.Fatalf("view missing Recommendations:\n%s", view)
+	}
+}
+
+func TestAskAIWithoutKey(t *testing.T) {
+	old := aiClient
+	aiClient = remediate.NewClientWith("", "http://example.invalid", nil, nil)
+	t.Cleanup(func() { aiClient = old })
+
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 100, 40
+	m.mode = tuiDetail
+	m.openDetail()
+	updated, cmd := m.requestAI()
+	m = updated.(tuiModel)
+	if cmd != nil {
+		t.Fatal("expected no async cmd without API key")
+	}
+	if m.note == "" {
+		t.Fatal("expected unavailable hint")
+	}
+
+}
+
+func TestAskAIPopulatesTips(t *testing.T) {
+	old := aiClient
+	aiClient = remediate.NewClientWith("test-key", "http://example.invalid", nil, remediate.NewCacheAt(t.TempDir()))
+	t.Cleanup(func() { aiClient = old })
+
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 100, 40
+	m.mode = tuiDetail
+	m.openDetail()
+
+	updated, _ := m.Update(aiResultMsg{
+		seq:  m.aiSeq,
+		tips: []string{"Update Safari via Software Update."},
+	})
+	m = updated.(tuiModel)
+	if len(m.aiTips) != 1 {
+		t.Fatalf("aiTips = %v", m.aiTips)
+	}
+	if !strings.Contains(m.View(), "AI suggestions") {
+		t.Fatal("expected AI suggestions section in view")
+	}
+}
+
+func TestDetailLinkNavigationOpensURL(t *testing.T) {
+	var opened []string
+	old := openURL
+	openURL = func(url string) error {
+		opened = append(opened, url)
+		return nil
+	}
+	t.Cleanup(func() { openURL = old })
+
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 100, 40
+	m.mode = tuiDetail
+	m.openDetail()
+	if len(m.detailLinks) != 2 || m.linkIdx != 0 {
+		t.Fatalf("links=%v idx=%d", m.detailLinks, m.linkIdx)
+	}
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(tuiModel)
+	if m.linkIdx != 1 {
+		t.Fatalf("after tab: linkIdx=%d", m.linkIdx)
+	}
+
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(tuiModel)
+	if len(opened) != 1 || opened[0] != "https://example.org/2" {
+		t.Fatalf("opened = %v", opened)
+	}
+	if !strings.Contains(m.note, "opened") {
+		t.Fatalf("note = %q", m.note)
+	}
+}
+
+func TestDateOnly(t *testing.T) {
+	if got := dateOnly("2026-05-14T10:15:11.123"); got != "2026-05-14" {
+		t.Fatalf("got %q", got)
+	}
+	if got := dateOnly("not-a-date"); got != "not-a-date" {
+		t.Fatalf("passthrough got %q", got)
+	}
+}
+
+func TestViewRendersTable(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings(), OSVersion: "26.1"})
+	m.width, m.height = 120, 40
+	view := m.View()
+	if !strings.Contains(view, "CVE-2026-0001") || !strings.Contains(view, "Safari") {
+		t.Fatalf("view missing findings:\n%s", view)
+	}
+}
+
+func TestHeaderShowsLogoAndVersion(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 120, 40
+	view := m.View()
+	if !strings.Contains(view, "_______") {
+		t.Fatalf("header missing logo:\n%s", view)
+	}
+	if !strings.Contains(view, "cvescan v"+version.AppVersion) {
+		t.Fatalf("header missing version:\n%s", view)
+	}
+	// The whole header sits in a single box.
+	if !strings.Contains(view, "╭") || !strings.Contains(view, "╰") {
+		t.Fatalf("header missing box borders:\n%s", view)
+	}
+}
+
+func TestHeaderNarrowFallback(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 40, 24
+	view := m.View()
+	if strings.Contains(view, "_______") {
+		t.Fatalf("narrow header should fall back to the one-line title:\n%s", view)
+	}
+	if !strings.Contains(view, "cvescan") {
+		t.Fatal("narrow header missing title")
+	}
+	if !strings.Contains(view, "╭") {
+		t.Fatalf("narrow header missing box borders:\n%s", view)
+	}
+	// The compact risk readout rides along on the title line when it fits.
+	if !strings.Contains(view, "RISK") || !strings.Contains(view, "98/100") {
+		t.Fatalf("narrow header missing risk:\n%s", view)
+	}
+}
+
+func TestHeaderShowsRiskScore(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 120, 40
+	view := m.View()
+	if !strings.Contains(view, "SYSTEM RISK") {
+		t.Fatalf("header missing risk label:\n%s", view)
+	}
+	// The worst sample finding is CVE-2026-0001 at 9.8 → 98/100 CRITICAL.
+	if !strings.Contains(view, "98/100") || !strings.Contains(view, "CRITICAL") {
+		t.Fatalf("header missing risk score:\n%s", view)
+	}
+}
+
+func TestHeaderRiskPendingScan(t *testing.T) {
+	// A scan in flight with no findings yet has no score to show.
+	m := newTUIModel(nil)
+	m.width, m.height = 120, 40
+	view := m.View()
+	if !strings.Contains(view, "SYSTEM RISK") || !strings.Contains(view, "—/100") {
+		t.Fatalf("header missing pending risk:\n%s", view)
+	}
+}
+
+func TestHeaderRiskUpdatesWhileStreaming(t *testing.T) {
+	m := newTUIModel(nil)
+	m.width, m.height = 120, 40
+	updated, _ := m.Update(scanMsg{seq: m.scanSeq, ev: scan.Event{Kind: scan.EvTargetDone, Current: 1, Total: 1,
+		Name: "Safari", Version: "18.0", Findings: sampleFindings()[:1]}})
+	m = updated.(tuiModel)
+	// The readout reflects the findings confirmed so far, before the scan
+	// ends.
+	if !strings.Contains(m.View(), "98/100") {
+		t.Fatalf("header risk not updated while streaming:\n%s", m.View())
+	}
+}
+
+func TestBodyHeightFollowsHeader(t *testing.T) {
+	m := newTUIModel(nil)
+	m.width, m.height = 120, 40
+	if got := m.headerHeight(); got != 8 {
+		t.Fatalf("headerHeight = %d, want 8", got)
+	}
+	if got := m.bodyHeight(); got != 30 {
+		t.Fatalf("bodyHeight = %d, want 30", got)
+	}
+	m.width = 40
+	if got := m.headerHeight(); got != 3 {
+		t.Fatalf("narrow headerHeight = %d, want 3", got)
+	}
+	if got := m.bodyHeight(); got != 35 {
+		t.Fatalf("narrow bodyHeight = %d, want 35", got)
+	}
+}
+
+func TestKeyQuit(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 80, 24
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	if cmd == nil {
+		t.Fatal("expected quit command")
+	}
+}
+
+func TestLoadScanResultRoundTrip(t *testing.T) {
+	res := &report.Result{
+		OSVersion:   "26.1",
+		AppsScanned: 2,
+		Findings:    sampleFindings(),
+	}
+	res.Summarize()
+	path := filepath.Join(t.TempDir(), "results.json")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := report.WriteJSON(f, res, true); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	loaded, err := report.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Findings) != 2 || loaded.OSVersion != "26.1" {
+		t.Fatalf("loaded = %+v", loaded)
+	}
+	if loaded.Risk.Level == "" {
+		t.Fatal("expected risk to be re-derived")
+	}
+
+	if _, err := report.Load(filepath.Join(t.TempDir(), "nope.json")); err == nil {
+		t.Fatal("expected error for missing file")
+	}
+}
+
+func TestBuildFindingPopulatesExtendedFields(t *testing.T) {
+	cve := nvd.CVE{
+		ID:           "CVE-2026-9999",
+		Descriptions: []nvd.Text{{Lang: "en", Value: "desc"}},
+		References:   []nvd.Reference{{URL: "https://a"}, {URL: "https://b"}},
+		Published:    "2026-05-14T10:15:11.123",
+		LastModified: "2026-05-20T09:00:00Z",
+		Metrics: map[string][]nvd.CVSSMetric{
+			"cvssMetricV31": {{
+				Type: "Primary",
+				CVSSData: struct {
+					Version      string  `json:"version"`
+					VectorString string  `json:"vectorString"`
+					BaseScore    float64 `json:"baseScore"`
+					BaseSeverity string  `json:"baseSeverity"`
+				}{Version: "3.1", VectorString: "CVSS:3.1/AV:N", BaseScore: 9.1, BaseSeverity: "CRITICAL"},
+			}},
+		},
+	}
+	f := report.BuildFinding("Safari", "18.0", false, cve, "<18.1")
+	if f.CVEID != "CVE-2026-9999" || f.Score != 9.1 || f.Severity != "CRITICAL" {
+		t.Fatalf("basic fields: %+v", f)
+	}
+	if len(f.References) != 2 || f.Reference != "https://a" {
+		t.Errorf("references = %q / %q", f.Reference, f.References)
+	}
+	if f.Published != "2026-05-14T10:15:11.123" || f.LastModified != "2026-05-20T09:00:00Z" {
+		t.Errorf("dates = %q / %q", f.Published, f.LastModified)
+	}
+	if f.CVSSVector == "" || f.CVSSVersion != "3.1" {
+		t.Errorf("cvss = %q / %q", f.CVSSVector, f.CVSSVersion)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Installed-software screen
+// ---------------------------------------------------------------------------
+
+func sampleSoftware() []inventory.Item {
+	return []inventory.Item{
+		{Name: "Safari", Version: "26.0", Kind: inventory.KindApplication,
+			Path:        "/System/Applications/Safari.app",
+			InstalledAt: time.Date(2026, 11, 5, 12, 0, 0, 0, time.Local)},
+		{Name: "Docker", Version: "4.30.0", Kind: inventory.KindApplication,
+			Path:        "/Applications/Docker.app",
+			InstalledAt: time.Date(2025, 3, 14, 12, 0, 0, 0, time.Local)},
+		{Name: "uBlock Origin", Version: "1.56.0", Kind: inventory.KindExtension,
+			Browser: "Chrome", Path: "/ext/cjhl/1.56.0",
+			InstalledAt: time.Date(2025, 12, 1, 12, 0, 0, 0, time.Local)},
+		{Name: "Consent-O-Matic", Version: "1.34", Kind: inventory.KindExtension,
+			Browser: "Firefox", Path: "/ext/consent@firefox.org"},
+	}
+}
+
+func itemNames(items []inventory.Item) []string {
+	names := make([]string, len(items))
+	for i, it := range items {
+		names[i] = it.Name
+	}
+	return names
+}
+
+func TestSortSoftware(t *testing.T) {
+	cases := []struct {
+		key  string
+		desc bool
+		want string
+	}{
+		{"name", false, "Consent-O-Matic,Docker,Safari,uBlock Origin"},
+		{"name", true, "uBlock Origin,Safari,Docker,Consent-O-Matic"},
+		{"version", false, "Consent-O-Matic,uBlock Origin,Docker,Safari"},
+		{"version", true, "Safari,Docker,uBlock Origin,Consent-O-Matic"},
+		// Unknown installed dates sort last in either direction.
+		{"date", false, "Docker,uBlock Origin,Safari,Consent-O-Matic"},
+		{"date", true, "Safari,uBlock Origin,Docker,Consent-O-Matic"},
+		{"type", false, "Docker,Safari,uBlock Origin,Consent-O-Matic"},
+		{"type", true, "Consent-O-Matic,uBlock Origin,Safari,Docker"},
+	}
+	for _, tc := range cases {
+		items := sampleSoftware()
+		sortSoftware(items, tc.key, tc.desc)
+		if got := strings.Join(itemNames(items), ","); got != tc.want {
+			t.Errorf("sort %s desc=%v: got %s, want %s", tc.key, tc.desc, got, tc.want)
+		}
+	}
+}
+
+func TestFilterSoftware(t *testing.T) {
+	items := sampleSoftware()
+	if got := filterSoftware(items, ""); len(got) != 4 {
+		t.Fatalf("empty filter: %d", len(got))
+	}
+	if got := filterSoftware(items, "chrome"); len(got) != 1 || got[0].Name != "uBlock Origin" {
+		t.Fatalf("browser filter: %+v", got)
+	}
+	if got := filterSoftware(items, "EXTENSION"); len(got) != 2 {
+		t.Fatalf("kind filter: %+v", got)
+	}
+	if got := filterSoftware(items, "4.30"); len(got) != 1 || got[0].Name != "Docker" {
+		t.Fatalf("version filter: %+v", got)
+	}
+}
+
+func TestSoftwareScreenLifecycle(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 120, 40
+
+	// s opens the screen and starts the (async) enumeration.
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	m = updated.(tuiModel)
+	if m.mode != tuiSoftware {
+		t.Fatalf("mode after s = %v", m.mode)
+	}
+	if !m.swLoading || cmd == nil {
+		t.Fatalf("expected enumeration to start: loading=%v cmd=%v", m.swLoading, cmd != nil)
+	}
+	if !strings.Contains(m.View(), "enumerating") {
+		t.Fatal("expected loading state in view")
+	}
+
+	// The enumeration result populates the list.
+	updated, _ = m.Update(softwareMsg{seq: m.swSeq, items: sampleSoftware()})
+	m = updated.(tuiModel)
+	if m.swLoading || len(m.software) != 4 || len(m.swRows) != 4 {
+		t.Fatalf("after softwareMsg: loading=%v software=%d rows=%d", m.swLoading, len(m.software), len(m.swRows))
+	}
+
+	// Re-entering the screen is instant (the list is cached).
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	m = updated.(tuiModel)
+	if m.mode != tuiScan {
+		t.Fatalf("mode after second s = %v", m.mode)
+	}
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	m = updated.(tuiModel)
+	if m.mode != tuiSoftware || cmd != nil || m.swLoading {
+		t.Fatalf("re-enter: mode=%v cmd=%v loading=%v", m.mode, cmd != nil, m.swLoading)
+	}
+
+	// esc goes back to the findings screen.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(tuiModel)
+	if m.mode != tuiScan {
+		t.Fatalf("mode after esc = %v", m.mode)
+	}
+}
+
+func TestSoftwareScreenKeys(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 120, 40
+	m.software = sampleSoftware()
+	m.mode = tuiSoftware
+	m.rebuildSwRows()
+
+	key := func(r rune) {
+		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = updated.(tuiModel)
+	}
+
+	// e toggles the extensions-only view.
+	key('e')
+	if !m.swExtOnly || len(m.swRows) != 2 {
+		t.Fatalf("after e: extOnly=%v rows=%d", m.swExtOnly, len(m.swRows))
+	}
+	for _, it := range m.swRows {
+		if it.Kind != inventory.KindExtension {
+			t.Fatalf("extensions-only view contains %q", it.Name)
+		}
+	}
+	key('e')
+	if m.swExtOnly || len(m.swRows) != 4 {
+		t.Fatalf("after second e: extOnly=%v rows=%d", m.swExtOnly, len(m.swRows))
+	}
+
+	// v sorts by version; pressing it again reverses the direction.
+	key('v')
+	if m.swSortKey != "version" || m.swSortDesc {
+		t.Fatalf("after v: key=%q desc=%v", m.swSortKey, m.swSortDesc)
+	}
+	if got := strings.Join(itemNames(m.swRows), ","); got != "Consent-O-Matic,uBlock Origin,Docker,Safari" {
+		t.Fatalf("version asc: %s", got)
+	}
+	key('v')
+	if !m.swSortDesc {
+		t.Fatal("second v should reverse the direction")
+	}
+	if got := strings.Join(itemNames(m.swRows), ","); got != "Safari,Docker,uBlock Origin,Consent-O-Matic" {
+		t.Fatalf("version desc: %s", got)
+	}
+
+	// n switches to name sorting (ascending by default).
+	key('n')
+	if m.swSortKey != "name" || m.swSortDesc {
+		t.Fatalf("after n: key=%q desc=%v", m.swSortKey, m.swSortDesc)
+	}
+
+	// j/k move the cursor.
+	key('j')
+	if m.swCursor != 1 {
+		t.Fatalf("cursor after j = %d", m.swCursor)
+	}
+	key('k')
+	if m.swCursor != 0 {
+		t.Fatalf("cursor after k = %d", m.swCursor)
+	}
+}
+
+func TestSoftwareScreenRenders(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 120, 40
+	m.software = sampleSoftware()
+	m.mode = tuiSoftware
+	m.rebuildSwRows()
+
+	view := m.View()
+	for _, want := range []string{
+		"NAME", "VERSION", "INSTALLED", "TYPE", "BROWSER",
+		"uBlock Origin", "Chrome", "application", "extension",
+		"2025-03-14", "—", // dated row and the em dash for an unknown date
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view missing %q in:\n%s", want, view)
+		}
+	}
+}
+
+func TestSoftwareColumnsSizing(t *testing.T) {
+	// Wide enough: all five columns.
+	cols := softwareColumns(sampleSoftware(), 120)
+	if cols[len(cols)-1].title != "BROWSER" {
+		t.Fatalf("expected a BROWSER column at width 120: %+v", cols)
+	}
+	// Narrow: the browser column is dropped so the essential ones fit.
+	cols = softwareColumns(sampleSoftware(), 70)
+	if cols[len(cols)-1].title == "BROWSER" {
+		t.Fatalf("BROWSER should be dropped at width 70: %+v", cols)
+	}
+	total := 0
+	for i, c := range cols {
+		if i > 0 {
+			total += 2 // inter-column gap
+		}
+		total += c.width
+	}
+	if total > 70 {
+		t.Fatalf("columns total %d > 70: %+v", total, cols)
+	}
+}
+
+func TestBootstrapFeedsScanAndSoftwareList(t *testing.T) {
+	old := scanRunner
+	started := make(chan struct{})
+	var optsSeen scan.Options
+	scanRunner = func(ctx context.Context, opts scan.Options, emit func(scan.Event)) error {
+		optsSeen = opts
+		close(started)
+		return nil
+	}
+	t.Cleanup(func() { scanRunner = old })
+
+	m := newTUIModel(nil) // live mode: no loaded result
+	m.width, m.height = 120, 40
+	m.swLoading = true // Run marks the startup enumeration as running
+
+	updated, _ := m.Update(bootstrapMsg{bundle: inventory.Bundle{
+		Apps:     []inventory.App{{Name: "Docker", Version: "4.30.0", Path: "/Applications/Docker.app"}},
+		Software: sampleSoftware(),
+	}})
+	m = updated.(tuiModel)
+	<-started
+
+	if m.swLoading || len(m.software) != 4 {
+		t.Fatalf("loading=%v software=%d", m.swLoading, len(m.software))
+	}
+	// The scan started from the shared enumeration instead of running its
+	// own inventory pass.
+	if optsSeen.Inventory == nil || len(optsSeen.Inventory.Apps) != 1 {
+		t.Fatal("the scan should share the startup enumeration")
+	}
+}
+
+func TestBootstrapDoesNotScanLoadedResult(t *testing.T) {
+	old := scanRunner
+	ran := false
+	scanRunner = func(ctx context.Context, opts scan.Options, emit func(scan.Event)) error {
+		ran = true
+		return nil
+	}
+	t.Cleanup(func() { scanRunner = old })
+
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 120, 40
+
+	updated, _ := m.Update(bootstrapMsg{bundle: inventory.Bundle{Software: sampleSoftware()}})
+	m = updated.(tuiModel)
+	if ran {
+		t.Fatal("a loaded result should not auto-start a scan")
+	}
+	if len(m.software) != 4 {
+		t.Fatalf("software=%d, want 4", len(m.software))
+	}
+}
+
+func TestSoftwareScreenRescansWithR(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 120, 40
+	m.software = sampleSoftware()
+	m.mode = tuiSoftware
+	m.rebuildSwRows()
+
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	m = updated.(tuiModel)
+	if cmd == nil || !m.swLoading {
+		t.Fatalf("cmd=%v loading=%v", cmd != nil, m.swLoading)
+	}
+	if len(m.software) != 4 {
+		t.Fatal("the previous list should stay on screen during a rescan")
+	}
+	if !strings.Contains(m.note, "rescanning") {
+		t.Fatalf("note = %q", m.note)
+	}
+
+	// The fresh list replaces it when it arrives.
+	updated, _ = m.Update(softwareMsg{seq: m.swSeq, items: sampleSoftware()})
+	m = updated.(tuiModel)
+	if m.swLoading || len(m.software) != 4 {
+		t.Fatalf("loading=%v software=%d", m.swLoading, len(m.software))
+	}
+	if !strings.Contains(m.note, "applications") {
+		t.Fatalf("note = %q", m.note)
+	}
+}
+
+func TestRescanKeepsSoftwareList(t *testing.T) {
+	old := scanRunner
+	scanRunner = func(ctx context.Context, opts scan.Options, emit func(scan.Event)) error {
+		return nil
+	}
+	t.Cleanup(func() { scanRunner = old })
+
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 120, 40
+	m.software = sampleSoftware()
+
+	// The CVE rescan has its own lifecycle and leaves the software list
+	// cached.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	m = updated.(tuiModel)
+	if len(m.software) != 4 || m.swLoading {
+		t.Fatalf("software=%d loading=%v", len(m.software), m.swLoading)
+	}
+}
