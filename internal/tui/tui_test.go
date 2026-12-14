@@ -377,6 +377,65 @@ func TestListWindowMovement(t *testing.T) {
 	}
 }
 
+func TestViewOrdersRowsBySeverity(t *testing.T) {
+	// The rendered table lists the worst findings first — the order the
+	// user sees, not just the order the model holds.
+	m := newTUIModel(&report.Result{Findings: []report.Finding{
+		{App: "Safari", AppVersion: "18.0", CVEID: "CVE-2026-0001", Severity: "CRITICAL", Score: 9.8, AffectedRange: "<18.1"},
+		{App: "Chrome", AppVersion: "120.0", CVEID: "CVE-2026-0002", Severity: "MEDIUM", Score: 5.0, AffectedRange: "<121.0"},
+		{App: "Docker", AppVersion: "4.36", CVEID: "CVE-2026-0003", Severity: "HIGH", Score: 8.1, AffectedRange: "<4.37"},
+		{App: "Firefox", AppVersion: "133", CVEID: "CVE-2026-0004", Severity: "LOW", Score: 3.1, AffectedRange: "<134"},
+	}})
+	m.width, m.height = 120, 40
+	report.SortFindings(m.findings)
+	m.rebuildRows()
+	view := ansi.Strip(m.View())
+	crit := strings.Index(view, "CVE-2026-0001")
+	high := strings.Index(view, "CVE-2026-0003")
+	med := strings.Index(view, "CVE-2026-0002")
+	low := strings.Index(view, "CVE-2026-0004")
+	if crit < 0 || high < 0 || med < 0 || low < 0 {
+		t.Fatalf("view missing a row:\n%s", view)
+	}
+	if !(crit < high && high < med && med < low) {
+		t.Fatalf("rows not in severity order: %d %d %d %d", crit, high, med, low)
+	}
+}
+
+func TestCVECountLineFollowsFilter(t *testing.T) {
+	// With a filter active the tally counts the matching findings, shown
+	// against the whole so the filtered view never reads as the system.
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 120, 40
+
+	// Unfiltered: the whole system.
+	if got := ansi.Strip(m.cveCountLine()); !strings.Contains(got, "2 CVEs") || !strings.Contains(got, "1C") {
+		t.Fatalf("unfiltered tally = %q", got)
+	}
+
+	// Filtered to the MEDIUM finding: 1 of 2, and only its band.
+	m.filterText = "chrome"
+	m.rebuildRows()
+	if got := ansi.Strip(m.cveCountLine()); !strings.Contains(got, "1 of 2 CVEs") ||
+		!strings.Contains(got, "1M") || strings.Contains(got, "1C") {
+		t.Fatalf("filtered tally = %q, want 1 of 2 CVEs · 1M", got)
+	}
+
+	// A filter matching nothing still states the whole.
+	m.filterText = "zzz"
+	m.rebuildRows()
+	if got := ansi.Strip(m.cveCountLine()); !strings.Contains(got, "0 of 2 CVEs") {
+		t.Fatalf("empty-filter tally = %q", got)
+	}
+
+	// Clearing the filter restores the whole-system tally.
+	m.filterText = ""
+	m.rebuildRows()
+	if got := ansi.Strip(m.cveCountLine()); !strings.Contains(got, "2 CVEs") {
+		t.Fatalf("cleared tally = %q", got)
+	}
+}
+
 func TestDateOnly(t *testing.T) {
 	if got := dateOnly("2026-05-14T10:15:11.123"); got != "2026-05-14" {
 		t.Fatalf("got %q", got)

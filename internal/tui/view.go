@@ -161,13 +161,21 @@ var severityBands = []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"}
 
 // cveCountLine renders the header's CVE tally: how many CVEs the system has
 // and how they break down by severity, each band's count in its band color —
-// "12 CVEs · 2C 5H 3M 2L". It is empty while a scan is in flight with
-// nothing confirmed yet.
+// "12 CVEs · 2C 5H 3M 2L". With a filter active it counts the matching
+// findings instead, shown against the whole — "3 of 12 CVEs · …" — so the
+// filtered view never reads as the system. It is empty while a scan is in
+// flight with nothing confirmed yet.
 func (m tuiModel) cveCountLine() string {
 	if len(m.findings) == 0 && !m.scanDone {
 		return ""
 	}
-	counts := severityCounts(m.findings)
+	// The tally follows the filter: the matching rows when one is active,
+	// everything otherwise.
+	source := m.findings
+	if m.filterText != "" {
+		source = m.rows
+	}
+	counts := severityCounts(source)
 	// Display order: the known bands worst-first, then any severity outside
 	// them — the NVD data is not always tidy — alphabetically, so the
 	// breakdown always sums to the total.
@@ -193,7 +201,11 @@ func (m tuiModel) cveCountLine() string {
 	if len(m.findings) == 1 {
 		noun = "CVE"
 	}
-	line := tuiCaptionStyle.Render(fmt.Sprintf("%d %s", len(m.findings), noun))
+	head := fmt.Sprintf("%d %s", len(source), noun)
+	if m.filterText != "" {
+		head = fmt.Sprintf("%d of %d %s", len(source), len(m.findings), noun)
+	}
+	line := tuiCaptionStyle.Render(head)
 	if len(parts) > 0 {
 		line += tuiSepStyle.Render(" · ") + strings.Join(parts, " ")
 	}

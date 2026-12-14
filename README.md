@@ -108,7 +108,11 @@ The score appears at the **end** of the text report, in the TUI **header
 banner** (right side), and as a `risk` object in `--json` output (`score`,
 `level`, `worstCve`, `worstApp`). In the TUI it updates live as findings are
 confirmed. Under the score in the header, a tally counts the CVEs found and
-breaks them down by severity band — e.g. `12 CVEs · 2C 5H 3M 2L`.
+breaks them down by severity band — e.g. `12 CVEs · 2C 5H 3M 2L`. With a
+filter active, the tally counts the matching findings instead, shown against
+the whole — `3 of 12 CVEs · …` — so the filtered view never reads as the
+system. The score itself stays system-wide: it is the machine's risk, not
+the filtered subset's.
 
 ## Exploit intelligence
 
