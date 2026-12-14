@@ -345,7 +345,7 @@ func TestRunTargetPoolProcessesEveryTarget(t *testing.T) {
 		starts, dones int
 		result        = &report.Result{}
 	)
-	runTargetPool(context.Background(), targets, nil, false, result, func(e Event) {
+	runTargetPool(context.Background(), targets, nil, Options{}, result, func(e Event) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch e.Kind {
@@ -389,7 +389,7 @@ func TestRunTargetPoolInterrupted(t *testing.T) {
 
 	var notes int
 	result := &report.Result{}
-	runTargetPool(ctx, []Target{{Name: "a", Version: "1"}, {Name: "b", Version: "1"}}, nil, false, result,
+	runTargetPool(ctx, []Target{{Name: "a", Version: "1"}, {Name: "b", Version: "1"}}, nil, Options{}, result,
 		func(e Event) {
 			if e.Kind == EvNote {
 				notes++
@@ -419,7 +419,7 @@ func TestRunTargetPoolRecordsScanErrors(t *testing.T) {
 	runTargetPool(context.Background(), []Target{
 		{Name: "bad", Version: "1.0"},
 		{Name: "good", Version: "2.0"},
-	}, nil, false, result, func(Event) {})
+	}, nil, Options{}, result, func(Event) {})
 
 	if len(result.Findings) != 1 || result.Findings[0].App != "good" {
 		t.Fatalf("findings = %+v, want the good target only", result.Findings)
@@ -464,5 +464,28 @@ func TestExecuteSortsSkippedDeterministically(t *testing.T) {
 	// not.
 	if len(result.Skipped) != 2 || result.Skipped[0] != "delta" || result.Skipped[1] != "zeta" {
 		t.Fatalf("skipped = %v, want [delta zeta] sorted", result.Skipped)
+	}
+}
+
+func TestPoolSizeAdaptsToRateLimit(t *testing.T) {
+	// No override: the pool is sized from the NVD rate limit in effect — the
+	// keyless API allows a small pool, the keyed API a fuller one.
+	if got := poolSize(Options{}); got != defaultScanWorkers {
+		t.Errorf("poolSize(keyless) = %d, want %d", got, defaultScanWorkers)
+	}
+	if got := poolSize(Options{APIKey: "  some-key  "}); got != keyedScanWorkers {
+		t.Errorf("poolSize(keyed) = %d, want %d", got, keyedScanWorkers)
+	}
+	// A whitespace-only key is no key.
+	if got := poolSize(Options{APIKey: "   "}); got != defaultScanWorkers {
+		t.Errorf("poolSize(blank key) = %d, want %d", got, defaultScanWorkers)
+	}
+	// An explicit override wins over the adaptive default.
+	if got := poolSize(Options{Workers: 9}); got != 9 {
+		t.Errorf("poolSize(Workers=9) = %d, want 9", got)
+	}
+	// An explicit override is capped, even with a key in play.
+	if got := poolSize(Options{APIKey: "k", Workers: maxScanWorkers + 100}); got != maxScanWorkers {
+		t.Errorf("poolSize(over cap) = %d, want %d", got, maxScanWorkers)
 	}
 }

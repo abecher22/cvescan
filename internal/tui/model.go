@@ -62,6 +62,12 @@ var openURL = openSystemURL
 // Tests may replace it.
 var aiClient = remediate.NewClient()
 
+// SetAIClient replaces the remediation AI client. main calls it with a client
+// built after the config file and environment have been merged, so
+// config-driven provider and model settings are honored; it must run before
+// the TUI opens.
+func SetAIClient(c *remediate.Client) { aiClient = c }
+
 // severityColor maps a CVSS qualitative band to its table color.
 func severityColor(severity string) lipgloss.Color {
 	switch strings.ToUpper(severity) {

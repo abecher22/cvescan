@@ -29,7 +29,11 @@ type xaiProvider struct {
 }
 
 func newXAIProviderFromEnv() *xaiProvider {
-	return newXAIProvider(os.Getenv("XAI_API_KEY"), defaultBaseURL, nil)
+	p := newXAIProvider(os.Getenv("XAI_API_KEY"), defaultBaseURL, nil)
+	if model := aiModelFromEnv("XAI_MODEL"); model != "" {
+		p.model = model
+	}
+	return p
 }
 
 func newXAIProvider(apiKey, baseURL string, httpClient *http.Client) *xaiProvider {

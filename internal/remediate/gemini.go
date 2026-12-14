@@ -35,7 +35,7 @@ func newGeminiProviderFromEnv() *geminiProvider {
 	if key == "" {
 		key = strings.TrimSpace(os.Getenv("GOOGLE_API_KEY"))
 	}
-	model := strings.TrimSpace(os.Getenv("GEMINI_MODEL"))
+	model := aiModelFromEnv("GEMINI_MODEL")
 	if model == "" {
 		model = geminiModel
 	}

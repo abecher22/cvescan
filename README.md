@@ -86,10 +86,12 @@ notifications — so a consumer can tell "never checked" from
 
 Responses are cached on disk in `~/Library/Caches/cvescan` (CPE dictionary
 for 30 days, CVE data for 24 hours), so repeat scans are fast and need far
-fewer API calls. Scan targets are processed by a small worker pool (four at
-a time); the NVD client's rate limiter keeps the request rate inside the
-API's published limits, so the pool speeds a scan up without ever outpacing
-what NVD allows.
+fewer API calls. Scan targets are processed by a worker pool sized from the
+NVD rate limit in effect (four workers without an API key, sixteen with one);
+the NVD client's rate limiter keeps the request rate inside the API's
+published limits, so the pool speeds a scan up without ever outpacing what
+NVD allows. `--workers` (or `workers` in the config file) overrides the pool
+size.
 
 ## Risk score
 
@@ -204,8 +206,49 @@ is piped) it falls back to a per-app progress list.
 | `--fail-on` | — | Exit non-zero when a finding reaches this severity: `critical`, `high`, `medium`, `low` |
 | `--api-key` | `$NVD_API_KEY` | NVD API key |
 | `--timeout` | 90s | Per-request HTTP timeout |
+| `--workers` | adaptive | Parallel scan workers (default: 4 without an API key, 16 with one) |
+| `--config` | — | Path to a YAML config file (default: the cvescan config directory — see [Config file](#config-file)) |
 | `--verbose` | off | Show skipped apps and the CPE each app resolved to |
 | `--version` | off | Print the cvescan version and exit |
+
+## Config file
+
+Recurring settings can live in a YAML config file instead of being
+re-exported or re-typed each run. cvescan reads it from
+
+- **macOS:** `~/Library/Application Support/cvescan/config.yaml`
+- **Linux:** `$XDG_CONFIG_HOME/cvescan/config.yaml` (or `~/.config/cvescan/config.yaml`)
+
+`--config PATH` points at a different file; a missing file at the default
+location simply means "scan without one", while a missing file named by
+`--config` is an error.
+
+```yaml
+# NVD API key — the same value NVD_API_KEY and --api-key carry.
+nvd_api_key: "your-key-here"
+
+# Per-request HTTP timeout (a Go duration: 90s, 2m, …).
+timeout: 120s
+
+# Default --fail-on severity gate for --json / cron runs.
+fail_on: high
+
+# Parallel scan workers; omit to let cvescan size the pool from the
+# NVD rate limit (4 without a key, 16 with one).
+workers: 16
+
+# Remediation AI defaults (see AI recommendations).
+ai:
+  provider: xai        # auto, xai, chatgpt, gemini, claude, opencode
+  model: grok-4.7      # model override for the selected provider
+```
+
+Every key is optional. The precedence is **flag, then environment, then
+config file, then the built-in default** — so `--fail-on low` on the command
+line beats `fail_on: high` in the file, and `NVD_API_KEY` in the environment
+beats `nvd_api_key` in the file. The `ai` keys are exported into the
+environment the AI client reads, so `CVESCAN_AI_PROVIDER` and the provider's
+model variable still win over them.
 
 ## Scan diffing
 
@@ -285,12 +328,22 @@ first full scan slow (roughly an hour for ~200 apps; results are cached
 afterwards). With a free key the limit is **50 requests per 30 seconds**
 (~10x faster).
 
-Request a key at <https://nvd.nist.gov/developers/request-an-api-key>, then:
+Request a key at <https://nvd.nist.gov/developers/request-an-api-key>, then
+either export it or drop it in the [config file](#config-file):
 
 ```sh
 export NVD_API_KEY=your-key-here
 ./bin/cvescan
 ```
+
+```yaml
+# ~/.config/cvescan/config.yaml (or the macOS equivalent)
+nvd_api_key: "your-key-here"
+```
+
+A key does more than raise the rate limit: the scan's worker pool sizes
+itself from the limit in effect — 4 workers without a key, 16 with one — so a
+keyed scan uses the extra headroom automatically. `--workers` overrides both.
 
 ## AI recommendations (optional)
 
@@ -310,8 +363,11 @@ Mac-specific suggestions. Choose a provider with `CVESCAN_AI_PROVIDER`:
 | `claude` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI | `claude` on `PATH` |
 | `opencode` | [OpenCode](https://opencode.ai) CLI | `opencode` on `PATH` |
 
-Optional model overrides: `OPENAI_MODEL` (default `gpt-4o-mini`),
-`GEMINI_MODEL` (default `gemini-2.0-flash`).
+Optional model overrides: `XAI_MODEL` (default `grok-4.7`), `OPENAI_MODEL`
+(default `gpt-4o-mini`), `GEMINI_MODEL` (default `gemini-2.0-flash`), or the
+shared `CVESCAN_AI_MODEL` for whichever provider is selected. The same two
+settings can live in the [config file](#config-file) as `ai.provider` and
+`ai.model`, so you can pin both without exporting anything.
 
 ```sh
 # xAI (HTTP API)

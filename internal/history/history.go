@@ -33,7 +33,13 @@ func New() *Store {
 	if err != nil {
 		dir = os.TempDir()
 	}
-	return &Store{dir: filepath.Join(dir, "cvescan", "history")}
+	return NewAt(filepath.Join(dir, "cvescan", "history"))
+}
+
+// NewAt returns a Store rooted at dir, for callers (tests) that keep the
+// history somewhere other than the user's cache directory.
+func NewAt(dir string) *Store {
+	return &Store{dir: dir}
 }
 
 // Resolve maps the "last" shorthand to the most recent saved scan. Any

@@ -1,14 +1,90 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/abecher22/cvescan/internal/config"
 	"github.com/abecher22/cvescan/internal/history"
 	"github.com/abecher22/cvescan/internal/report"
 	"github.com/abecher22/cvescan/internal/scan"
 )
+
+// ---------------------------------------------------------------------------
+// seams and helpers
+// ---------------------------------------------------------------------------
+
+// headless wires the seams so run()/runMain() behave deterministically in a
+// test: stdout is never a terminal and the scan history lives in a fresh temp
+// directory. It returns the history directory.
+func headless(t *testing.T) string {
+	t.Helper()
+	oldTTY := stdoutIsTerminal
+	stdoutIsTerminal = func() bool { return false }
+	dir := t.TempDir()
+	oldStore := newHistoryStore
+	newHistoryStore = func() *history.Store { return history.NewAt(dir) }
+	t.Cleanup(func() {
+		stdoutIsTerminal = oldTTY
+		newHistoryStore = oldStore
+	})
+	return dir
+}
+
+// stubScan replaces the scan step with a canned result for the duration of
+// the test.
+func stubScan(t *testing.T, result *report.Result, err error) {
+	t.Helper()
+	old := executeScan
+	executeScan = func(context.Context, scan.Options, func(scan.Event)) (*report.Result, error) {
+		return result, err
+	}
+	t.Cleanup(func() { executeScan = old })
+}
+
+// stubScanCapture replaces the scan step and records the options it was
+// called with, so a test can assert what the merged configuration produced.
+func stubScanCapture(t *testing.T, result *report.Result) *scan.Options {
+	t.Helper()
+	captured := &scan.Options{}
+	old := executeScan
+	executeScan = func(_ context.Context, opts scan.Options, _ func(scan.Event)) (*report.Result, error) {
+		*captured = opts
+		return result, nil
+	}
+	t.Cleanup(func() { executeScan = old })
+	return captured
+}
+
+// writeJSONFile writes a result to path in the --json format.
+func writeJSONFile(t *testing.T, path string, result *report.Result) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The data is written and flushed by WriteJSON before this returns; a
+	// close error on a temp file is not worth failing a test over.
+	defer func() { _ = f.Close() }()
+	if err := report.WriteJSON(f, result, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func finding(app, cve, severity string, score float64) report.Finding {
+	return report.Finding{App: app, AppVersion: "1.0", CVEID: cve, Severity: severity, Score: score}
+}
+
+// ---------------------------------------------------------------------------
+// validation and exit-code helpers
+// ---------------------------------------------------------------------------
 
 func TestValidateFailOn(t *testing.T) {
 	for _, band := range []string{"", "critical", "High", " medium ", "LOW"} {
@@ -23,17 +99,514 @@ func TestValidateFailOn(t *testing.T) {
 	}
 }
 
+func TestValidateOptions(t *testing.T) {
+	// A well-formed option set passes.
+	if err := validateOptions(scan.Options{FailOn: "high", Workers: 4}); err != nil {
+		t.Errorf("validateOptions = %v, want nil", err)
+	}
+	// --json with --sarif is rejected.
+	if err := validateOptions(scan.Options{JSONOut: true, SARIFOut: true}); err == nil ||
+		!strings.Contains(err.Error(), "--json") || !strings.Contains(err.Error(), "--sarif") {
+		t.Errorf("validateOptions(json+sarif) = %v, want the mutually-exclusive error", err)
+	}
+	// An unknown severity band is rejected.
+	if err := validateOptions(scan.Options{FailOn: "urgent"}); err == nil {
+		t.Error("validateOptions(bad band) = nil, want an error")
+	}
+	// A negative worker count is rejected.
+	if err := validateOptions(scan.Options{Workers: -1}); err == nil {
+		t.Error("validateOptions(negative workers) = nil, want an error")
+	}
+}
+
+func TestFailOnExit(t *testing.T) {
+	high := &report.Result{Findings: []report.Finding{finding("Safari", "CVE-1", "HIGH", 7.5)}}
+	low := &report.Result{Findings: []report.Finding{finding("Safari", "CVE-2", "LOW", 3.0)}}
+
+	// No band, or no result: never fails.
+	if err := failOnExit(high, ""); err != nil {
+		t.Errorf("failOnExit(no band) = %v, want nil", err)
+	}
+	if err := failOnExit(nil, "high"); err != nil {
+		t.Errorf("failOnExit(nil result) = %v, want nil", err)
+	}
+	// A finding below the band does not fail.
+	if err := failOnExit(low, "high"); err != nil {
+		t.Errorf("failOnExit(low vs high) = %v, want nil", err)
+	}
+	// A finding at or above the band fails with the threshold error.
+	err := failOnExit(high, "high")
+	if !errors.Is(err, errFailOnThreshold) {
+		t.Errorf("failOnExit(high vs high) = %v, want errFailOnThreshold", err)
+	}
+	// The worst band still fails a lower gate.
+	if err := failOnExit(high, "low"); !errors.Is(err, errFailOnThreshold) {
+		t.Errorf("failOnExit(high vs low) = %v, want errFailOnThreshold", err)
+	}
+}
+
+func TestWriteResultRoutesFormat(t *testing.T) {
+	result := &report.Result{Findings: []report.Finding{finding("Safari", "CVE-1", "LOW", 3.0)}}
+
+	var buf bytes.Buffer
+	if err := writeResult(result, scan.Options{JSONOut: true}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	var got report.Result
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("JSON output is not valid JSON: %v\n%s", err, buf.String())
+	}
+	if len(got.Findings) != 1 || got.Findings[0].CVEID != "CVE-1" {
+		t.Errorf("JSON findings = %+v", got.Findings)
+	}
+
+	buf.Reset()
+	if err := writeResult(result, scan.Options{SARIFOut: true}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "CVE-1") || !strings.Contains(buf.String(), "2.1.0") {
+		t.Errorf("SARIF output missing expected content:\n%s", buf.String())
+	}
+
+	buf.Reset()
+	if err := writeResult(result, scan.Options{}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "Safari") || !strings.Contains(buf.String(), "CVE-1") {
+		t.Errorf("table output missing expected content:\n%s", buf.String())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// config loading, precedence, and AI bridging
+// ---------------------------------------------------------------------------
+
+func TestApplyConfigPrecedence(t *testing.T) {
+	cfg := &config.Config{
+		NVDAPIKey: "config-key",
+		Timeout:   config.Duration(120 * time.Second),
+		FailOn:    "high",
+		Workers:   8,
+	}
+
+	// Nothing set on the command line: the config fills everything.
+	opts := scan.Options{}
+	applyConfig(&opts, map[string]bool{}, cfg)
+	if opts.APIKey != "config-key" {
+		t.Errorf("APIKey = %q, want config-key", opts.APIKey)
+	}
+	if opts.Timeout != 120*time.Second {
+		t.Errorf("Timeout = %v, want 120s", opts.Timeout)
+	}
+	if opts.FailOn != "high" {
+		t.Errorf("FailOn = %q, want high", opts.FailOn)
+	}
+	if opts.Workers != 8 {
+		t.Errorf("Workers = %d, want 8", opts.Workers)
+	}
+
+	// A flag wins over the config.
+	opts = scan.Options{APIKey: "flag-key", FailOn: "low", Workers: 2}
+	set := map[string]bool{"api-key": true, "fail-on": true, "workers": true}
+	applyConfig(&opts, set, cfg)
+	if opts.APIKey != "flag-key" || opts.FailOn != "low" || opts.Workers != 2 {
+		t.Errorf("flag did not win: %+v", opts)
+	}
+	// timeout was not flagged, so the config still fills it.
+	if opts.Timeout != 120*time.Second {
+		t.Errorf("Timeout = %v, want 120s from config", opts.Timeout)
+	}
+
+	// The environment wins over the config: --api-key defaults to
+	// $NVD_API_KEY, so a non-empty key means flag-or-env already supplied it.
+	opts = scan.Options{APIKey: "env-key"}
+	applyConfig(&opts, map[string]bool{}, cfg)
+	if opts.APIKey != "env-key" {
+		t.Errorf("APIKey = %q, want env-key (env wins over config)", opts.APIKey)
+	}
+}
+
+func TestBridgeAIOnlyFillsUnset(t *testing.T) {
+	t.Setenv("CVESCAN_AI_PROVIDER", "")
+	t.Setenv("CVESCAN_AI_MODEL", "")
+
+	bridgeAI(&config.Config{AI: config.AI{Provider: "xai", Model: "grok-4"}})
+	if got := os.Getenv("CVESCAN_AI_PROVIDER"); got != "xai" {
+		t.Errorf("CVESCAN_AI_PROVIDER = %q, want xai", got)
+	}
+	if got := os.Getenv("CVESCAN_AI_MODEL"); got != "grok-4" {
+		t.Errorf("CVESCAN_AI_MODEL = %q, want grok-4", got)
+	}
+
+	// An environment variable still wins over the config file.
+	t.Setenv("CVESCAN_AI_PROVIDER", "openai")
+	bridgeAI(&config.Config{AI: config.AI{Provider: "gemini"}})
+	if got := os.Getenv("CVESCAN_AI_PROVIDER"); got != "openai" {
+		t.Errorf("CVESCAN_AI_PROVIDER = %q, want openai (env wins)", got)
+	}
+}
+
+func TestResolveOptionsMergesConfig(t *testing.T) {
+	t.Setenv("NVD_API_KEY", "")
+	t.Setenv("CVESCAN_AI_PROVIDER", "")
+	t.Setenv("CVESCAN_AI_MODEL", "")
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	body := "nvd_api_key: cfg-key\nfail_on: high\nworkers: 9\ntimeout: 45s\n" +
+		"ai:\n  provider: xai\n  model: grok-4\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f := &flags{set: map[string]bool{}, configPath: cfgPath}
+	if err := resolveOptions(f); err != nil {
+		t.Fatal(err)
+	}
+	if f.opts.APIKey != "cfg-key" {
+		t.Errorf("APIKey = %q, want cfg-key", f.opts.APIKey)
+	}
+	if f.opts.FailOn != "high" {
+		t.Errorf("FailOn = %q, want high", f.opts.FailOn)
+	}
+	if f.opts.Workers != 9 {
+		t.Errorf("Workers = %d, want 9", f.opts.Workers)
+	}
+	if f.opts.Timeout != 45*time.Second {
+		t.Errorf("Timeout = %v, want 45s", f.opts.Timeout)
+	}
+	// The AI settings are exported for the remediation client to read.
+	if got := os.Getenv("CVESCAN_AI_PROVIDER"); got != "xai" {
+		t.Errorf("CVESCAN_AI_PROVIDER = %q, want xai", got)
+	}
+	if got := os.Getenv("CVESCAN_AI_MODEL"); got != "grok-4" {
+		t.Errorf("CVESCAN_AI_MODEL = %q, want grok-4", got)
+	}
+}
+
+func TestLoadConfigExplicitMissingIsError(t *testing.T) {
+	f := &flags{configPath: filepath.Join(t.TempDir(), "nope.yaml")}
+	if _, err := loadConfig(f); err == nil {
+		t.Fatal("expected an error for a missing explicit config file")
+	}
+}
+
+func TestLoadConfigMalformedIsError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("nvd_api_key: [unclosed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &flags{configPath: path}
+	if _, err := loadConfig(f); err == nil {
+		t.Fatal("expected an error for a malformed config file")
+	}
+}
+
+func TestLoadConfigDefaultMissingIsEmpty(t *testing.T) {
+	// Point the default config location at an empty temp dir on every
+	// platform, so there is no config.yaml to find.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	cfg, err := loadConfig(&flags{})
+	if err != nil {
+		t.Fatalf("a missing default config must not be an error: %v", err)
+	}
+	if cfg == nil {
+		t.Fatal("expected a non-nil empty config")
+	}
+}
+
+func TestLoadConfigDefaultExists(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	path, err := config.DefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("fail_on: low\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(&flags{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FailOn != "low" {
+		t.Errorf("FailOn = %q, want low", cfg.FailOn)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// run(): the headless orchestration
+// ---------------------------------------------------------------------------
+
 func TestRunRejectsJSONAndSARIFTogether(t *testing.T) {
-	err := run(context.Background(), scan.Options{JSONOut: true, SARIFOut: true}, false)
+	headless(t)
+	err := run(context.Background(), scan.Options{JSONOut: true, SARIFOut: true}, false, &bytes.Buffer{}, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "--json") || !strings.Contains(err.Error(), "--sarif") {
 		t.Fatalf("err = %v, want the mutually-exclusive error", err)
+	}
+}
+
+func TestRunFreshScanJSON(t *testing.T) {
+	dir := headless(t)
+	stubScan(t, &report.Result{Findings: []report.Finding{finding("Safari", "CVE-1", "LOW", 3.0)}}, nil)
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), scan.Options{JSONOut: true}, false, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	var got report.Result
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("JSON output is not valid JSON: %v\n%s", err, stdout.String())
+	}
+	if len(got.Findings) != 1 || got.Findings[0].CVEID != "CVE-1" {
+		t.Errorf("findings = %+v, want CVE-1", got.Findings)
+	}
+	// A fresh scan joins the history.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("history holds %d entries, want 1", len(entries))
+	}
+}
+
+func TestRunFreshScanNoHistory(t *testing.T) {
+	dir := headless(t)
+	stubScan(t, &report.Result{}, nil)
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), scan.Options{JSONOut: true}, true, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	// --no-history saves nothing.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("history holds %d entries, want 0 with --no-history", len(entries))
+	}
+}
+
+func TestRunFailOnThreshold(t *testing.T) {
+	headless(t)
+	stubScan(t, &report.Result{Findings: []report.Finding{finding("Safari", "CVE-9", "HIGH", 7.5)}}, nil)
+
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), scan.Options{NoTUI: true, FailOn: "high"}, false, &stdout, &stderr)
+	if !errors.Is(err, errFailOnThreshold) {
+		t.Fatalf("err = %v, want errFailOnThreshold", err)
+	}
+}
+
+func TestRunLoadHeadless(t *testing.T) {
+	dir := headless(t)
+	saved := &report.Result{Findings: []report.Finding{finding("Safari", "CVE-5", "MEDIUM", 5.0)}}
+	savedPath := filepath.Join(t.TempDir(), "saved.json")
+	writeJSONFile(t, savedPath, saved)
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), scan.Options{JSONOut: true, Load: savedPath}, false, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	var got report.Result
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Findings) != 1 || got.Findings[0].CVEID != "CVE-5" {
+		t.Errorf("findings = %+v, want CVE-5", got.Findings)
+	}
+	// A --load session replays a file; it does not extend the history.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("history holds %d entries, want 0 for a --load run", len(entries))
+	}
+}
+
+func TestRunLoadLast(t *testing.T) {
+	dir := headless(t)
+	store := history.NewAt(dir)
+	saved := &report.Result{Findings: []report.Finding{finding("Docker", "CVE-7", "HIGH", 7.5)}}
+	if _, err := store.Save(saved); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), scan.Options{JSONOut: true, Load: "last"}, false, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	var got report.Result
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Findings) != 1 || got.Findings[0].CVEID != "CVE-7" {
+		t.Errorf("findings = %+v, want CVE-7 from the most recent scan", got.Findings)
+	}
+}
+
+func TestRunLoadMissingFileErrors(t *testing.T) {
+	headless(t)
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), scan.Options{JSONOut: true, Load: filepath.Join(t.TempDir(), "gone.json")}, false, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected an error for a missing --load file")
+	}
+}
+
+func TestRunDiffHeadless(t *testing.T) {
+	headless(t)
+	stubScan(t, &report.Result{Findings: []report.Finding{finding("Safari", "CVE-2", "LOW", 3.0)}}, nil)
+	baseline := &report.Result{Findings: []report.Finding{finding("Old", "CVE-1", "LOW", 3.0)}}
+	baselinePath := filepath.Join(t.TempDir(), "baseline.json")
+	writeJSONFile(t, baselinePath, baseline)
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), scan.Options{JSONOut: true, Diff: baselinePath}, false, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	var got report.Result
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Diff == nil {
+		t.Fatal("expected a diff attached to the result")
+	}
+	if got.Diff.PreviousFile != baselinePath {
+		t.Errorf("diff.PreviousFile = %q, want %q", got.Diff.PreviousFile, baselinePath)
 	}
 }
 
 func TestSaveHistorySkipsWhenDisabled(t *testing.T) {
 	// --no-history never writes, and a nil result is never saved: both
 	// must be silent no-ops rather than errors.
-	store := history.New()
-	saveHistory(nil, store, true, false)
-	saveHistory(&report.Result{}, store, true, false)
+	store := history.NewAt(t.TempDir())
+	saveHistory(nil, store, true, false, &bytes.Buffer{})
+	saveHistory(&report.Result{}, store, true, false, &bytes.Buffer{})
+}
+
+func TestSaveHistoryWarnsOnFailure(t *testing.T) {
+	// A history directory that cannot be created makes Save fail; the run
+	// still succeeds, but a warning lands on stderr.
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Point the store at a path whose parent is a file, so MkdirAll fails.
+	store := history.NewAt(filepath.Join(blocker, "history"))
+	var stderr bytes.Buffer
+	saveHistory(&report.Result{}, store, false, false, &stderr)
+	if !strings.Contains(stderr.String(), "warning") {
+		t.Errorf("stderr = %q, want a warning", stderr.String())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// runMain(): flags, config, and exit codes
+// ---------------------------------------------------------------------------
+
+func TestRunMainVersion(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := runMain(context.Background(), []string{"--version"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d, want 0", code)
+	}
+	if !strings.Contains(stdout.String(), "cvescan") {
+		t.Errorf("stdout = %q, want the version line", stdout.String())
+	}
+}
+
+func TestRunMainHelp(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := runMain(context.Background(), []string{"--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d, want 0", code)
+	}
+}
+
+func TestRunMainBadFlag(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := runMain(context.Background(), []string{"-nope"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("code = %d, want 1 for a bad flag", code)
+	}
+}
+
+func TestRunMainConfigError(t *testing.T) {
+	headless(t)
+	var stdout, stderr bytes.Buffer
+	args := []string{"--config", filepath.Join(t.TempDir(), "gone.yaml"), "--no-tui"}
+	if code := runMain(context.Background(), args, &stdout, &stderr); code != 1 {
+		t.Fatalf("code = %d, want 1 for a missing explicit config", code)
+	}
+}
+
+func TestRunMainFailOnExitCode(t *testing.T) {
+	headless(t)
+	stubScan(t, &report.Result{Findings: []report.Finding{finding("Safari", "CVE-9", "CRITICAL", 9.8)}}, nil)
+	var stdout, stderr bytes.Buffer
+	args := []string{"--no-tui", "--fail-on", "high"}
+	if code := runMain(context.Background(), args, &stdout, &stderr); code != exitFailOn {
+		t.Fatalf("code = %d, want %d", code, exitFailOn)
+	}
+}
+
+func TestRunMainConfigDrivesOptions(t *testing.T) {
+	headless(t)
+	t.Setenv("NVD_API_KEY", "") // keep the environment out of the precedence check
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	body := "nvd_api_key: cfg-key\nfail_on: high\nworkers: 9\ntimeout: 45s\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	captured := stubScanCapture(t, &report.Result{Findings: []report.Finding{finding("Safari", "CVE-9", "HIGH", 7.5)}})
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--config", cfgPath, "--no-tui"}
+	code := runMain(context.Background(), args, &stdout, &stderr)
+	if code != exitFailOn {
+		t.Fatalf("code = %d, want %d (config fail-on should gate)", code, exitFailOn)
+	}
+	if captured.APIKey != "cfg-key" {
+		t.Errorf("APIKey = %q, want cfg-key from config", captured.APIKey)
+	}
+	if captured.Workers != 9 {
+		t.Errorf("Workers = %d, want 9 from config", captured.Workers)
+	}
+	if captured.Timeout != 45*time.Second {
+		t.Errorf("Timeout = %v, want 45s from config", captured.Timeout)
+	}
+	if captured.FailOn != "high" {
+		t.Errorf("FailOn = %q, want high from config", captured.FailOn)
+	}
+}
+
+func TestRunMainFlagBeatsConfig(t *testing.T) {
+	headless(t)
+	t.Setenv("NVD_API_KEY", "")
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("fail_on: high\nworkers: 9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The command line asks for a low gate and 3 workers; the config's high
+	// gate and 9 workers must lose.
+	captured := stubScanCapture(t, &report.Result{Findings: []report.Finding{finding("Safari", "CVE-9", "HIGH", 7.5)}})
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--config", cfgPath, "--no-tui", "--fail-on", "low", "--workers", "3"}
+	code := runMain(context.Background(), args, &stdout, &stderr)
+	if code != exitFailOn {
+		t.Fatalf("code = %d, want %d", code, exitFailOn)
+	}
+	if captured.FailOn != "low" {
+		t.Errorf("FailOn = %q, want low (flag wins over config)", captured.FailOn)
+	}
+	if captured.Workers != 3 {
+		t.Errorf("Workers = %d, want 3 (flag wins over config)", captured.Workers)
+	}
 }

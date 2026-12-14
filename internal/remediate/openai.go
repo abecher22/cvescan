@@ -30,7 +30,7 @@ type openaiProvider struct {
 }
 
 func newOpenAIProviderFromEnv() *openaiProvider {
-	model := strings.TrimSpace(os.Getenv("OPENAI_MODEL"))
+	model := aiModelFromEnv("OPENAI_MODEL")
 	if model == "" {
 		model = openaiModel
 	}

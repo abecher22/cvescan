@@ -18,6 +18,24 @@ var ErrUnavailable = errors.New("no AI provider available")
 // ErrNoAPIKey is returned when the xAI provider has no XAI_API_KEY.
 var ErrNoAPIKey = errors.New("XAI_API_KEY is not set")
 
+// aiModelFromEnv returns the model name for an HTTP AI provider: the first
+// non-empty value among the named provider-specific variable (OPENAI_MODEL,
+// GEMINI_MODEL, …) and the shared CVESCAN_AI_MODEL override that the config
+// file sets. It returns "" when none is set, so the caller falls back to its
+// own default. The provider-specific variable wins, keeping the established
+// precedence.
+func aiModelFromEnv(names ...string) string {
+	for _, name := range names {
+		if m := strings.TrimSpace(os.Getenv(name)); m != "" {
+			return m
+		}
+	}
+	if m := strings.TrimSpace(os.Getenv("CVESCAN_AI_MODEL")); m != "" {
+		return m
+	}
+	return ""
+}
+
 // lookPath finds an executable on PATH. Tests may replace it.
 var lookPath = exec.LookPath
 

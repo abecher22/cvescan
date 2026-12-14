@@ -14,6 +14,11 @@
 // TUI can also open a saved --json result (--load). Every fresh scan is
 // saved to an on-disk scan history, which --diff last and --load last use
 // as the previous scan without any baseline bookkeeping.
+//
+// Recurring settings — the NVD API key, the request timeout, the severity
+// gate — can live in a YAML config file instead of being re-exported or
+// re-typed each run. A command-line flag wins, then the environment, then
+// the config file, then the built-in default.
 package main
 
 import (
@@ -21,13 +26,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/config"
 	"github.com/abecher22/cvescan/internal/history"
+	"github.com/abecher22/cvescan/internal/remediate"
 	"github.com/abecher22/cvescan/internal/report"
 	"github.com/abecher22/cvescan/internal/scan"
 	"github.com/abecher22/cvescan/internal/tui"
@@ -44,58 +52,188 @@ const exitFailOn = 2
 // threshold; main maps it to exitFailOn.
 var errFailOnThreshold = errors.New("--fail-on threshold reached")
 
+// Seams tests replace to drive the CLI without a real scan, history
+// directory, or terminal. Production wiring uses the defaults.
+var (
+	executeScan      = scan.Execute
+	newHistoryStore  = history.New
+	stdoutIsTerminal = ui.StdoutIsTerminal
+)
+
 func main() {
-	var opts scan.Options
-	var showVersion bool
-	var noHistory bool
-	flag.BoolVar(&opts.JSONOut, "json", false, "print results as JSON")
-	flag.BoolVar(&opts.SARIFOut, "sarif", false, "print results as SARIF 2.1.0 (for code scanning platforms)")
-	flag.BoolVar(&opts.Refresh, "refresh", false, "ignore cached NVD responses and re-fetch")
-	flag.BoolVar(&opts.All, "all", false, "include everything, not just the user-facing applications")
-	flag.BoolVar(&opts.NoOS, "no-os", false, "skip the built-in OS target (macOS, Linux kernel)")
-	flag.BoolVar(&opts.NoExtensions, "no-extensions", false, "skip browser extension scanning")
-	flag.BoolVar(&opts.TUI, "tui", false, "open the interactive TUI (the default when stdout is a terminal)")
-	flag.BoolVar(&opts.NoTUI, "no-tui", false, "print the table instead of opening the TUI")
-	flag.BoolVar(&noHistory, "no-history", false, "do not save this scan to the scan history")
-	flag.StringVar(&opts.Load, "load", "", "load a saved --json scan result instead of scanning (or \"last\" for the most recent)")
-	flag.StringVar(&opts.Diff, "diff", "", "compare against a saved --json scan result and report what changed (or \"last\")")
-	flag.StringVar(&opts.AppsFilter, "apps", "", "comma-separated terms; only scan apps whose name contains one of them")
-	flag.StringVar(&opts.FailOn, "fail-on", "", "exit non-zero when a finding reaches this severity (critical, high, medium, low)")
-	flag.StringVar(&opts.APIKey, "api-key", os.Getenv("NVD_API_KEY"), "NVD API key (defaults to $NVD_API_KEY)")
-	flag.DurationVar(&opts.Timeout, "timeout", 90*time.Second, "timeout for a single NVD request")
-	flag.BoolVar(&opts.Verbose, "verbose", false, "show extra detail (skipped apps, resolved CPEs)")
-	flag.BoolVar(&showVersion, "version", false, "print the cvescan version and exit")
-	flag.Parse()
-
-	if showVersion {
-		fmt.Println("cvescan", version.AppVersion)
-		return
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	os.Exit(runMain(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}
 
-	if err := run(ctx, opts, noHistory); err != nil {
-		fmt.Fprintln(os.Stderr, "cvescan:", err)
-		if errors.Is(err, errFailOnThreshold) {
-			os.Exit(exitFailOn)
+// runMain is the CLI entry point, split out so tests can drive it with
+// injected streams. It returns the process exit code: 0 on success, 1 on a
+// failed run (bad flags, config errors, a failed scan), and exitFailOn when
+// the --fail-on threshold is reached.
+func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	f, err := parseFlags(args, stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0 // the usage text was already printed
 		}
-		os.Exit(1)
+		// The flag package already reported the parse error to stderr.
+		return 1
+	}
+	if f.showVersion {
+		fmt.Fprintln(stdout, "cvescan", version.AppVersion)
+		return 0
+	}
+
+	if err := resolveOptions(f); err != nil {
+		fmt.Fprintln(stderr, "cvescan:", err)
+		return 1
+	}
+
+	if err := run(ctx, f.opts, f.noHistory, stdout, stderr); err != nil {
+		fmt.Fprintln(stderr, "cvescan:", err)
+		if errors.Is(err, errFailOnThreshold) {
+			return exitFailOn
+		}
+		return 1
+	}
+	return 0
+}
+
+// flags is the parsed command line: the scan options, the run's local
+// extras, and the names of the flags the user actually passed, so config and
+// environment fill in only where the command line is silent.
+type flags struct {
+	opts        scan.Options
+	noHistory   bool
+	showVersion bool
+	configPath  string
+	set         map[string]bool
+}
+
+// parseFlags parses the command line into a flags value. It uses a local
+// flag set (not the global one) so the set of explicitly-passed flags is
+// known and the parser can be driven from tests.
+func parseFlags(args []string, stderr io.Writer) (*flags, error) {
+	f := &flags{set: map[string]bool{}}
+	fs := flag.NewFlagSet("cvescan", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.BoolVar(&f.opts.JSONOut, "json", false, "print results as JSON")
+	fs.BoolVar(&f.opts.SARIFOut, "sarif", false, "print results as SARIF 2.1.0 (for code scanning platforms)")
+	fs.BoolVar(&f.opts.Refresh, "refresh", false, "ignore cached NVD responses and re-fetch")
+	fs.BoolVar(&f.opts.All, "all", false, "include everything, not just the user-facing applications")
+	fs.BoolVar(&f.opts.NoOS, "no-os", false, "skip the built-in OS target (macOS, Linux kernel)")
+	fs.BoolVar(&f.opts.NoExtensions, "no-extensions", false, "skip browser extension scanning")
+	fs.BoolVar(&f.opts.TUI, "tui", false, "open the interactive TUI (the default when stdout is a terminal)")
+	fs.BoolVar(&f.opts.NoTUI, "no-tui", false, "print the table instead of opening the TUI")
+	fs.BoolVar(&f.noHistory, "no-history", false, "do not save this scan to the scan history")
+	fs.StringVar(&f.opts.Load, "load", "", "load a saved --json scan result instead of scanning (or \"last\" for the most recent)")
+	fs.StringVar(&f.opts.Diff, "diff", "", "compare against a saved --json scan result and report what changed (or \"last\")")
+	fs.StringVar(&f.opts.AppsFilter, "apps", "", "comma-separated terms; only scan apps whose name contains one of them")
+	fs.StringVar(&f.opts.FailOn, "fail-on", "", "exit non-zero when a finding reaches this severity (critical, high, medium, low)")
+	fs.StringVar(&f.opts.APIKey, "api-key", os.Getenv("NVD_API_KEY"), "NVD API key (defaults to $NVD_API_KEY)")
+	fs.DurationVar(&f.opts.Timeout, "timeout", 90*time.Second, "timeout for a single NVD request")
+	fs.IntVar(&f.opts.Workers, "workers", 0, "parallel scan workers (default: 4 without an API key, 16 with one)")
+	fs.StringVar(&f.configPath, "config", "", "path to a YAML config file (default: the cvescan config directory)")
+	fs.BoolVar(&f.opts.Verbose, "verbose", false, "show extra detail (skipped apps, resolved CPEs)")
+	fs.BoolVar(&f.showVersion, "version", false, "print the cvescan version and exit")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	fs.Visit(func(fl *flag.Flag) { f.set[fl.Name] = true })
+	return f, nil
+}
+
+// resolveOptions merges the config file into the options and exports the AI
+// settings the remediation client reads, so a config-driven provider and
+// model are honored. Flags and environment win over the config file; see
+// applyConfig and bridgeAI.
+func resolveOptions(f *flags) error {
+	cfg, err := loadConfig(f)
+	if err != nil {
+		return err
+	}
+	applyConfig(&f.opts, f.set, cfg)
+	bridgeAI(cfg)
+	// Rebuild the remediation AI client now that the config file and
+	// environment are merged. The TUI builds its client at import time,
+	// before any config is read, so this replaces it with one that sees the
+	// merged settings.
+	tui.SetAIClient(remediate.NewClient())
+	return nil
+}
+
+// loadConfig reads the config file: the --config path when given (a missing
+// file is an error the user should hear about), else the default location
+// (a missing file there is normal — scan without one).
+func loadConfig(f *flags) (*config.Config, error) {
+	if f.configPath != "" {
+		return config.Load(f.configPath)
+	}
+	path, err := config.DefaultPath()
+	if err != nil {
+		return nil, fmt.Errorf("resolving the config location: %w", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		return &config.Config{}, nil
+	}
+	return config.Load(path)
+}
+
+// applyConfig fills scan options from the config file for anything the user
+// did not set on the command line (and, for the API key, the environment).
+// The order is: flag, then environment, then config file, then default.
+func applyConfig(opts *scan.Options, set map[string]bool, cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	// --api-key already defaulted to $NVD_API_KEY, so a non-empty APIKey
+	// means the flag or the environment supplied it; the config file only
+	// fills a still-empty key.
+	if !set["api-key"] && strings.TrimSpace(opts.APIKey) == "" {
+		opts.APIKey = strings.TrimSpace(cfg.NVDAPIKey)
+	}
+	if !set["timeout"] && cfg.Timeout.Duration() > 0 {
+		opts.Timeout = cfg.Timeout.Duration()
+	}
+	if !set["fail-on"] && strings.TrimSpace(cfg.FailOn) != "" {
+		opts.FailOn = strings.TrimSpace(cfg.FailOn)
+	}
+	if !set["workers"] && cfg.Workers != 0 {
+		opts.Workers = cfg.Workers
 	}
 }
 
-func run(ctx context.Context, opts scan.Options, noHistory bool) error {
-	if err := validateFailOn(opts.FailOn); err != nil {
-		return err
+// bridgeAI exports config-file AI settings into the environment the remediate
+// package reads, so the config file and the environment share one path. It
+// only fills unset variables: environment variables still win.
+func bridgeAI(cfg *config.Config) {
+	if cfg == nil {
+		return
 	}
-	if opts.JSONOut && opts.SARIFOut {
-		return errors.New("choose one of --json or --sarif, not both")
+	setEnvIfUnset("CVESCAN_AI_PROVIDER", cfg.AI.Provider)
+	setEnvIfUnset("CVESCAN_AI_MODEL", cfg.AI.Model)
+}
+
+// setEnvIfUnset exports value under name when name is not already set.
+func setEnvIfUnset(name, value string) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.TrimSpace(os.Getenv(name)) != "" {
+		return
+	}
+	_ = os.Setenv(name, value)
+}
+
+// run validates the options, then performs the scan or replays a saved
+// result, writing the result to stdout and diagnostics to stderr.
+func run(ctx context.Context, opts scan.Options, noHistory bool, stdout, stderr io.Writer) error {
+	if err := validateOptions(opts); err != nil {
+		return err
 	}
 
 	// Resolve the "last" shorthands of --load and --diff before the run:
 	// the current scan joins the history only once it has finished, so
 	// both must resolve against the history as it stood before this run.
-	store := history.New()
+	store := newHistoryStore()
 	if opts.Load != "" {
 		loaded, err := store.Resolve(opts.Load)
 		if err != nil {
@@ -113,11 +251,11 @@ func run(ctx context.Context, opts scan.Options, noHistory bool) error {
 
 	// --diff reports headlessly; when the run would have opened the TUI,
 	// say on stderr why it did not.
-	if opts.Diff != "" && !opts.JSONOut && !opts.SARIFOut && !opts.NoTUI && (opts.TUI || ui.StdoutIsTerminal()) {
-		fmt.Fprintln(os.Stderr, "note: --diff reports headlessly; the TUI is skipped")
+	if opts.Diff != "" && !opts.JSONOut && !opts.SARIFOut && !opts.NoTUI && (opts.TUI || stdoutIsTerminal()) {
+		fmt.Fprintln(stderr, "note: --diff reports headlessly; the TUI is skipped")
 	}
 
-	if scan.UseTUI(opts, ui.StdoutIsTerminal()) {
+	if scan.UseTUI(opts, stdoutIsTerminal()) {
 		var initial *report.Result
 		if opts.Load != "" {
 			loaded, err := report.Load(opts.Load)
@@ -133,7 +271,7 @@ func run(ctx context.Context, opts scan.Options, noHistory bool) error {
 		// A fresh scan joins the history; a --load session replays a
 		// file that is already on disk, so it does not extend it.
 		if initial == nil {
-			saveHistory(result, store, noHistory, opts.Verbose)
+			saveHistory(result, store, noHistory, opts.Verbose, stderr)
 		}
 		return failOnExit(result, opts.FailOn)
 	}
@@ -146,7 +284,7 @@ func run(ctx context.Context, opts scan.Options, noHistory bool) error {
 		if err := attachDiff(result, opts); err != nil {
 			return err
 		}
-		if err := writeResult(result, opts); err != nil {
+		if err := writeResult(result, opts, stdout); err != nil {
 			return err
 		}
 		return failOnExit(result, opts.FailOn)
@@ -155,50 +293,66 @@ func run(ctx context.Context, opts scan.Options, noHistory bool) error {
 	spin := ui.NewSpinner(!opts.Verbose)
 	defer spin.Stop()
 
-	result, err := scan.Execute(ctx, opts, scan.HeadlessEmitter(spin, opts))
+	result, err := executeScan(ctx, opts, scan.HeadlessEmitter(spin, opts))
 	if err != nil {
 		return err
 	}
 	// File the result in the history before anything that can fail (the
 	// --diff baseline load, the output write): the scan succeeded, and
 	// its result should not be lost because of what comes after.
-	saveHistory(result, store, noHistory, opts.Verbose)
+	saveHistory(result, store, noHistory, opts.Verbose, stderr)
 	if err := attachDiff(result, opts); err != nil {
 		return err
 	}
-	if err := writeResult(result, opts); err != nil {
+	if err := writeResult(result, opts, stdout); err != nil {
 		return err
 	}
 	return failOnExit(result, opts.FailOn)
 }
 
+// validateOptions rejects option combinations and values the run cannot
+// honor: an unknown --fail-on band, --json with --sarif, a negative
+// --workers.
+func validateOptions(opts scan.Options) error {
+	if err := validateFailOn(opts.FailOn); err != nil {
+		return err
+	}
+	if opts.JSONOut && opts.SARIFOut {
+		return errors.New("choose one of --json or --sarif, not both")
+	}
+	if opts.Workers < 0 {
+		return fmt.Errorf("invalid --workers %d: want a positive number", opts.Workers)
+	}
+	return nil
+}
+
 // saveHistory records a finished scan in the scan history. It is
 // best-effort: a failure is a warning on stderr, never a failed run — the
 // result is in hand, and reporting it matters more than filing a copy.
-func saveHistory(result *report.Result, store *history.Store, noHistory, verbose bool) {
+func saveHistory(result *report.Result, store *history.Store, noHistory, verbose bool, stderr io.Writer) {
 	if noHistory || result == nil {
 		return
 	}
 	path, err := store.Save(result)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "cvescan: warning: could not save the scan history:", err)
+		fmt.Fprintln(stderr, "cvescan: warning: could not save the scan history:", err)
 		return
 	}
 	if verbose {
-		fmt.Fprintln(os.Stderr, "history: saved", path)
+		fmt.Fprintln(stderr, "history: saved", path)
 	}
 }
 
 // writeResult prints the result in the format the flags ask for: SARIF
 // (--sarif), JSON (--json), or the plain table.
-func writeResult(result *report.Result, opts scan.Options) error {
+func writeResult(result *report.Result, opts scan.Options, w io.Writer) error {
 	switch {
 	case opts.SARIFOut:
-		return report.WriteSARIF(os.Stdout, result)
+		return report.WriteSARIF(w, result)
 	case opts.JSONOut:
-		return report.WriteJSON(os.Stdout, result, opts.Verbose)
+		return report.WriteJSON(w, result, opts.Verbose)
 	default:
-		report.WriteTable(os.Stdout, result, opts.Verbose)
+		report.WriteTable(w, result, opts.Verbose)
 		return nil
 	}
 }

@@ -42,6 +42,10 @@ type Options struct {
 	Diff    string
 	APIKey  string
 	Timeout time.Duration
+	// Workers is the size of the target worker pool. Zero (the default) lets
+	// poolSize pick it from the NVD rate limit actually in effect; a positive
+	// value overrides that.
+	Workers int
 	Verbose bool
 	// Inventory is a pre-enumerated picture of installed software (the TUI
 	// shares one startup pass between the scan and the software screen).
@@ -205,7 +209,7 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		ExtensionsScanned: len(extTargets),
 	}
 
-	runTargetPool(ctx, nvdTargets, client, opts.Verbose, result, emit)
+	runTargetPool(ctx, nvdTargets, client, opts, result, emit)
 
 	if len(osvTargets) > 0 {
 		emit(Event{Kind: EvPhase,
@@ -213,7 +217,7 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		if opts.Verbose {
 			emit(Event{Kind: EvNote, Text: "note: language packages are checked against OSV.dev, not the NVD CPE dictionary"})
 		}
-		runOSVPass(ctx, osvTargets, osv.NewClient(opts.Refresh, opts.Timeout), result, emit)
+		runOSVPass(ctx, osvTargets, osv.NewClient(opts.Refresh, opts.Timeout), opts, result, emit)
 	}
 
 	// Exploit intelligence: KEV membership and EPSS scores ride along on
@@ -293,34 +297,56 @@ func enumerateInventory(ctx context.Context, opts Options, emit func(Event)) ([]
 	return apps, nil, nil
 }
 
-// scanWorkers is the size of the worker pool that scans targets in
-// parallel. The NVD client's token-bucket rate limiter keeps the request
-// rate inside the API's published limits (5 requests per 30s without a key,
-// 50 with one), so a small pool keeps the pipeline full without ever
-// outpacing what NVD allows — surplus workers simply wait for a token.
-const scanWorkers = 4
+// The worker pool is sized from the NVD rate limit actually in effect: the
+// keyless API allows 5 requests per 30s, so a small pool keeps the pipeline
+// full, while a keyed API allows ~10x that rate and rewards a fuller
+// pipeline. The token-bucket limiter in the NVD client is what actually
+// enforces the request rate, so the pool size is a throughput choice, not a
+// correctness one — surplus workers simply wait for a token.
+const (
+	// defaultScanWorkers is the pool size without an API key and no override.
+	defaultScanWorkers = 4
+	// keyedScanWorkers is the pool size with an API key and no override.
+	keyedScanWorkers = 16
+	// maxScanWorkers caps an explicit --workers override.
+	maxScanWorkers = 64
+)
 
-// runTargetPool scans the NVD-path targets with a small worker pool.
-func runTargetPool(ctx context.Context, targets []Target, client *nvd.Client, verbose bool, result *report.Result, emit func(Event)) {
+// poolSize reports how many workers the target pool should run. An explicit
+// positive opts.Workers wins (capped at maxScanWorkers); otherwise the pool
+// adapts to the NVD rate limit: a keyed API allows a fuller pipeline than the
+// keyless one.
+func poolSize(opts Options) int {
+	if opts.Workers > 0 {
+		return min(opts.Workers, maxScanWorkers)
+	}
+	if strings.TrimSpace(opts.APIKey) != "" {
+		return keyedScanWorkers
+	}
+	return defaultScanWorkers
+}
+
+// runTargetPool scans the NVD-path targets with the worker pool.
+func runTargetPool(ctx context.Context, targets []Target, client *nvd.Client, opts Options, result *report.Result, emit func(Event)) {
 	runPool(ctx, targets, func(ctx context.Context, t Target) (outcome, error) {
-		return scanTargetFn(ctx, client, t, verbose)
-	}, result, emit)
+		return scanTargetFn(ctx, client, t, opts.Verbose)
+	}, poolSize(opts), result, emit)
 }
 
 // runOSVPass checks the language-package targets against OSV.dev with the
-// same worker pool. OSV's query API has no published rate limit, so the
-// pool needs no limiter of its own.
-func runOSVPass(ctx context.Context, targets []Target, client *osv.Client, result *report.Result, emit func(Event)) {
+// same worker pool. OSV's query API has no published rate limit, so the pool
+// needs no limiter of its own.
+func runOSVPass(ctx context.Context, targets []Target, client *osv.Client, opts Options, result *report.Result, emit func(Event)) {
 	runPool(ctx, targets, func(ctx context.Context, t Target) (outcome, error) {
 		return osvTarget(ctx, client, t)
-	}, result, emit)
+	}, poolSize(opts), result, emit)
 }
 
-// runPool scans the targets with a small worker pool. Progress events are
-// emitted as targets start and finish; emit calls and result updates are
+// runPool scans the targets with the given number of workers. Progress events
+// are emitted as targets start and finish; emit calls and result updates are
 // serialized, so consumers see one event at a time. An interrupted scan
 // reports what was scanned so far.
-func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Context, t Target) (outcome, error), result *report.Result, emit func(Event)) {
+func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Context, t Target) (outcome, error), workers int, result *report.Result, emit func(Event)) {
 	if len(targets) == 0 {
 		return
 	}
@@ -331,7 +357,7 @@ func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Cont
 		finished int        // targets that ran to an outcome
 	)
 	jobs := make(chan int)
-	workers := min(scanWorkers, len(targets))
+	workers = min(max(workers, 1), len(targets))
 
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {

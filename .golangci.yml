@@ -30,6 +30,13 @@ linters:
         linters:
           - errcheck
         text: "fmt\\.Fprint"
+      # The CLI's own output and diagnostics are best-effort for the same
+      # reason: the result is in hand, and a broken stdout or stderr should
+      # not turn a finished scan into a failed run.
+      - path: cmd/cvescan/
+        linters:
+          - errcheck
+        text: "fmt\\.Fprint"
       # Brand names open error strings ("Gemini returned no suggestions").
       - linters:
           - staticcheck
