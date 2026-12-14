@@ -124,9 +124,6 @@ func (c *Client) Available() bool {
 	return c != nil && c.provider != nil && c.provider.Available()
 }
 
-// HasAPIKey is an alias for Available (kept for older call sites).
-func (c *Client) HasAPIKey() bool { return c.Available() }
-
 // UnavailableHint explains how to enable AI tips.
 func (c *Client) UnavailableHint() string {
 	if c == nil || c.provider == nil {

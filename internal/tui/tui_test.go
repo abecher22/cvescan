@@ -180,12 +180,12 @@ func TestCursorMovement(t *testing.T) {
 	m := newTUIModel(&report.Result{Findings: sampleFindings()})
 	m.width, m.height = 120, 40
 	m.moveCursor(1)
-	if m.cursor != 1 {
-		t.Fatalf("cursor=%d", m.cursor)
+	if m.nav.cursor != 1 {
+		t.Fatalf("cursor=%d", m.nav.cursor)
 	}
 	m.moveCursor(10)
-	if m.cursor != 1 {
-		t.Fatalf("cursor should clamp to last row, got %d", m.cursor)
+	if m.nav.cursor != 1 {
+		t.Fatalf("cursor should clamp to last row, got %d", m.nav.cursor)
 	}
 }
 
@@ -326,6 +326,54 @@ func TestViewMarksKEVFindings(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "⚡") {
 		t.Fatalf("view missing the KEV marker:\n%s", view)
+	}
+}
+
+func TestCtrlCQuitsFromEveryPane(t *testing.T) {
+	// q, ctrl-c — quit, everywhere: the detail and help panes used to
+	// swallow ctrl+c without quitting.
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 100, 40
+
+	m.mode = tuiDetail
+	m.openDetail()
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC}); cmd == nil {
+		t.Fatal("expected ctrl+c to quit from the detail pane")
+	}
+
+	m.mode = tuiHelp
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC}); cmd == nil {
+		t.Fatal("expected ctrl+c to quit from the help pane")
+	}
+}
+
+func TestListWindowMovement(t *testing.T) {
+	var w listWindow
+	// An empty list never moves.
+	w.move(0, 10, 1)
+	if w.cursor != 0 || w.scroll != 0 {
+		t.Fatalf("empty list: cursor=%d scroll=%d", w.cursor, w.scroll)
+	}
+	// The cursor clamps to the last row and stays visible.
+	w.move(5, 3, 10)
+	if w.cursor != 4 {
+		t.Fatalf("cursor = %d, want 4 (clamped)", w.cursor)
+	}
+	if w.scroll != 2 {
+		t.Fatalf("scroll = %d, want 2 (cursor visible in a 3-line window)", w.scroll)
+	}
+	// gotoTop and gotoBottom.
+	w.gotoBottom(5)
+	w.ensureVisible(3)
+	w.gotoTop()
+	if w.cursor != 0 || w.scroll != 0 {
+		t.Fatalf("gotoTop: cursor=%d scroll=%d", w.cursor, w.scroll)
+	}
+	// clamp pulls a shrunken list's cursor and scroll back inside.
+	w2 := listWindow{cursor: 9, scroll: 9}
+	w2.clamp(3)
+	if w2.cursor != 2 || w2.scroll != 2 {
+		t.Fatalf("clamp: cursor=%d scroll=%d, want 2/2", w2.cursor, w2.scroll)
 	}
 }
 
@@ -731,12 +779,12 @@ func TestSoftwareScreenKeys(t *testing.T) {
 
 	// j/k move the cursor.
 	key('j')
-	if m.swCursor != 1 {
-		t.Fatalf("cursor after j = %d", m.swCursor)
+	if m.swNav.cursor != 1 {
+		t.Fatalf("cursor after j = %d", m.swNav.cursor)
 	}
 	key('k')
-	if m.swCursor != 0 {
-		t.Fatalf("cursor after k = %d", m.swCursor)
+	if m.swNav.cursor != 0 {
+		t.Fatalf("cursor after k = %d", m.swNav.cursor)
 	}
 }
 
