@@ -86,12 +86,17 @@ notifications — so a consumer can tell "never checked" from
 
 Responses are cached on disk in `~/Library/Caches/cvescan` (CPE dictionary
 for 30 days, CVE data for 24 hours), so repeat scans are fast and need far
-fewer API calls. Scan targets are processed by a worker pool sized from the
-NVD rate limit in effect (four workers without an API key, sixteen with one);
-the NVD client's rate limiter keeps the request rate inside the API's
-published limits, so the pool speeds a scan up without ever outpacing what
-NVD allows. `--workers` (or `workers` in the config file) overrides the pool
-size.
+fewer API calls. Once the 24-hour window has passed, a product's CVE list is
+not re-fetched in full: the scan asks NVD only for the CVEs modified since the
+list was last written (its `lastModStartDate`) and merges them into the stored
+set, so a scan days apart costs a handful of requests instead of the product's
+whole history. A list older than NVD's 120-day date-range window — or one
+named by `--refresh` — is re-fetched in full. Scan targets are processed by a
+worker pool sized from the NVD rate limit in effect (four workers without an
+API key, sixteen with one); the NVD client's rate limiter keeps the request
+rate inside the API's published limits, so the pool speeds a scan up without
+ever outpacing what NVD allows. `--workers` (or `workers` in the config file)
+overrides the pool size.
 
 ## Risk score
 

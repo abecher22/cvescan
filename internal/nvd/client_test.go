@@ -21,6 +21,7 @@ func newTestClient(t *testing.T, srv *httptest.Server, apiKey string) *Client {
 	c.retryBase = 10 * time.Millisecond
 	c.limitWait = 10 * time.Millisecond
 	c.cache = cache.NewAt(t.TempDir())
+	c.cveStore = newCveStoreAt(t.TempDir())
 	return c
 }
 
@@ -201,5 +202,188 @@ func TestRateLimiterWait(t *testing.T) {
 	// A keyed limiter allows a much bigger burst.
 	if l2 := newRateLimiter(true); l2.burst != 50 {
 		t.Fatalf("keyed burst = %v, want 50", l2.burst)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// incremental CVE fetching
+// ---------------------------------------------------------------------------
+
+func TestFetchCVEsServesFreshStoreWithoutAPI(t *testing.T) {
+	// A store written moments ago is served without an API call at all.
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(cvePageFixture))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv, "")
+	c.refresh = false
+	c.cveStore.set(productKey("a", "apple", "safari"), cveSet{
+		FetchedAt: time.Now().UTC(),
+		CVEs:      []CVE{{ID: "CVE-CACHED"}},
+	})
+
+	cves, err := c.FetchCVEsForProduct(context.Background(), "a", "apple", "safari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits != 0 {
+		t.Fatalf("server hit %d times, want the fresh store to serve without one", hits)
+	}
+	if len(cves) != 1 || cves[0].ID != "CVE-CACHED" {
+		t.Fatalf("cves = %+v, want the stored set", cves)
+	}
+}
+
+func TestFetchCVEsIncrementalWhenStoreStale(t *testing.T) {
+	// A store a couple of days old triggers a date-filtered fetch whose
+	// results merge into the stored set: the revised CVE-1 is replaced by
+	// the newer record and the new CVE-2 is added.
+	var startDate, endDate string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		startDate, endDate = q.Get("lastModStartDate"), q.Get("lastModEndDate")
+		_, _ = w.Write([]byte(`{"totalResults":2,"vulnerabilities":[
+			{"cve":{"id":"CVE-1","lastModified":"2026-01-02T00:00:00Z"}},
+			{"cve":{"id":"CVE-2","lastModified":"2026-01-03T00:00:00Z"}}]}`))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv, "")
+	c.refresh = false
+	c.cveStore.set(productKey("a", "apple", "safari"), cveSet{
+		FetchedAt: time.Now().Add(-48 * time.Hour).UTC(),
+		CVEs:      []CVE{{ID: "CVE-1", LastModified: "2026-01-01T00:00:00Z"}},
+	})
+
+	cves, err := c.FetchCVEsForProduct(context.Background(), "a", "apple", "safari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if startDate == "" || endDate == "" {
+		t.Fatalf("incremental fetch sent no date range: start=%q end=%q", startDate, endDate)
+	}
+	if len(cves) != 2 {
+		t.Fatalf("cves = %+v, want 2 after the merge", cves)
+	}
+	if cves[0].ID != "CVE-1" || cves[0].LastModified != "2026-01-02T00:00:00Z" {
+		t.Errorf("CVE-1 = %+v, want the newer record", cves[0])
+	}
+	if cves[1].ID != "CVE-2" {
+		t.Errorf("second finding = %+v, want CVE-2", cves[1])
+	}
+}
+
+func TestFetchCVEsFullWhenStoreTooOld(t *testing.T) {
+	// A store far beyond the 120-day window is re-fetched in full, with no
+	// date filter on the request.
+	var startDate string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startDate = r.URL.Query().Get("lastModStartDate")
+		_, _ = w.Write([]byte(cvePageFixture))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv, "")
+	c.refresh = false
+	c.cveStore.set(productKey("a", "apple", "safari"), cveSet{
+		FetchedAt: time.Now().Add(-200 * 24 * time.Hour).UTC(),
+		CVEs:      []CVE{{ID: "CVE-STALE"}},
+	})
+
+	cves, err := c.FetchCVEsForProduct(context.Background(), "a", "apple", "safari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if startDate != "" {
+		t.Errorf("a too-old store should trigger a full fetch, but lastModStartDate=%q", startDate)
+	}
+	if len(cves) != 1 || cves[0].ID != "CVE-2026-0001" {
+		t.Fatalf("cves = %+v, want the full re-fetch", cves)
+	}
+}
+
+func TestFetchCVEsRefreshIgnoresStore(t *testing.T) {
+	// --refresh re-fetches the full list even when a fresh store exists.
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(cvePageFixture))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv, "") // refresh = true
+	c.cveStore.set(productKey("a", "apple", "safari"), cveSet{
+		FetchedAt: time.Now().UTC(),
+		CVEs:      []CVE{{ID: "CVE-CACHED"}},
+	})
+
+	cves, err := c.FetchCVEsForProduct(context.Background(), "a", "apple", "safari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits != 1 {
+		t.Fatalf("server hit %d times, want --refresh to re-fetch", hits)
+	}
+	if len(cves) != 1 || cves[0].ID != "CVE-2026-0001" {
+		t.Fatalf("cves = %+v, want the re-fetched set", cves)
+	}
+}
+
+func TestMergeCVEs(t *testing.T) {
+	stored := []CVE{
+		{ID: "CVE-1", LastModified: "2026-01-01T00:00:00Z"},
+		{ID: "CVE-2", LastModified: "2026-01-01T00:00:00Z"},
+	}
+	updated := []CVE{
+		{ID: "CVE-1", LastModified: "2026-02-01T00:00:00Z"}, // revised: newer wins
+		{ID: "CVE-3", LastModified: "2026-02-01T00:00:00Z"}, // new: added
+	}
+	merged := mergeCVEs(stored, updated)
+	if len(merged) != 3 {
+		t.Fatalf("merged = %+v, want 3", merged)
+	}
+	byID := make(map[string]CVE, len(merged))
+	for _, cve := range merged {
+		byID[cve.ID] = cve
+	}
+	if byID["CVE-1"].LastModified != "2026-02-01T00:00:00Z" {
+		t.Errorf("CVE-1 = %+v, want the newer record", byID["CVE-1"])
+	}
+	if byID["CVE-2"].ID == "" {
+		t.Error("CVE-2 (untouched) went missing")
+	}
+	if byID["CVE-3"].ID == "" {
+		t.Error("CVE-3 (new) went missing")
+	}
+}
+
+func TestMergeCVEsKeepsNewerStoredRecord(t *testing.T) {
+	// The stored record is newer than the fetched one: the stored one wins.
+	stored := []CVE{{ID: "CVE-1", LastModified: "2026-03-01T00:00:00Z"}}
+	updated := []CVE{{ID: "CVE-1", LastModified: "2026-01-01T00:00:00Z"}}
+	merged := mergeCVEs(stored, updated)
+	if len(merged) != 1 || merged[0].LastModified != "2026-03-01T00:00:00Z" {
+		t.Fatalf("merged = %+v, want the stored (newer) record", merged)
+	}
+}
+
+func TestIncrementalWindow(t *testing.T) {
+	now := time.Now()
+	if _, _, ok := incrementalWindow(now.Add(-48 * time.Hour)); !ok {
+		t.Error("a two-day-old set should be incremental")
+	}
+	if _, _, ok := incrementalWindow(now.Add(-200 * 24 * time.Hour)); ok {
+		t.Error("a set beyond the 120-day window should not be incremental")
+	}
+	if _, _, ok := incrementalWindow(time.Time{}); ok {
+		t.Error("a zero fetch time should not be incremental")
+	}
+	// A fetch time more than the overlap into the future (clock skew) puts
+	// the window start at or after now: not incremental.
+	if _, _, ok := incrementalWindow(now.Add(48 * time.Hour)); ok {
+		t.Error("a future fetch time (clock skew) should not be incremental")
 	}
 }

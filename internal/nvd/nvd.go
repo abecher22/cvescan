@@ -27,6 +27,21 @@ const (
 	cveTTL = 24 * time.Hour
 
 	maxResultsPerPage = 2000
+
+	// An incremental CVE fetch filters NVD by last-modified date. NVD
+	// allows a date-range window of at most 120 consecutive days, so a
+	// stored set older than this is re-fetched in full instead. The
+	// ceiling here sits a day under NVD's limit to stay safely inside it.
+	maxIncrementalAge = 119 * 24 * time.Hour
+	// incrementalOverlap is subtracted from the stored fetch time when
+	// computing an incremental window, so a CVE modified right at the
+	// boundary is never missed. The merge de-duplicates, so re-fetching a
+	// few CVEs is harmless.
+	incrementalOverlap = 24 * time.Hour
+	// dateRangeResultsPerPage is the page size for date-filtered queries.
+	// NVD rejects (HTTP 404) requests that combine a date range with a
+	// page size above 1000, so incremental fetches page at 1000.
+	dateRangeResultsPerPage = 1000
 )
 
 // ParseCPE splits a CPE 2.3 formatted string into its core fields.
@@ -176,6 +191,9 @@ type Client struct {
 	cache   *cache.Cache
 	refresh bool
 	rl      *rateLimiter
+	// cveStore keeps each product's complete CVE list on disk so a repeat
+	// scan can refresh it incrementally instead of re-fetching everything.
+	cveStore *cveStore
 	// baseURL is the API root; tests point it at a local server.
 	baseURL string
 	// retryBase is the base delay of the transient-error backoff.
@@ -192,6 +210,7 @@ func NewClient(apiKey string, refresh bool, timeout time.Duration) *Client {
 		cache:     cache.New(),
 		refresh:   refresh,
 		rl:        newRateLimiter(strings.TrimSpace(apiKey) != ""),
+		cveStore:  newCveStore(),
 		baseURL:   nvdBaseURL,
 		retryBase: 10 * time.Second,
 		limitWait: 35 * time.Second,
@@ -322,14 +341,64 @@ func (c *Client) ResolveCPE(ctx context.Context, appName, installedVersion strin
 
 // FetchCVEsForProduct returns every CVE whose configuration references the
 // given product (any version). Version filtering happens locally.
+//
+// The product's complete CVE list is cached on disk. A repeat scan inside
+// cveTTL is served from that cache without an API call. Past it, when the
+// stored set is young enough to fit inside NVD's 120-day date-range window,
+// the scan fetches only the CVEs NVD has modified since the store was last
+// written and merges them into the stored set; an older (or missing) set is
+// re-fetched in full. --refresh always re-fetches the full list.
 func (c *Client) FetchCVEsForProduct(ctx context.Context, part, vendor, product string) ([]CVE, error) {
+	key := productKey(part, vendor, product)
+	if c.cveStore != nil && !c.refresh {
+		if cached, ok := c.cveStore.get(key); ok {
+			if time.Since(cached.FetchedAt) < cveTTL {
+				return cached.CVEs, nil
+			}
+			if start, end, ok := incrementalWindow(cached.FetchedAt); ok {
+				updated, err := c.fetchCVEPages(ctx, part, vendor, product, start, end)
+				if err != nil {
+					return nil, err
+				}
+				merged := mergeCVEs(cached.CVEs, updated)
+				c.cveStore.set(key, cveSet{FetchedAt: time.Now().UTC(), CVEs: merged})
+				return merged, nil
+			}
+			// The stored set is older than NVD's date-range window: fall
+			// through and re-fetch the full list.
+		}
+	}
+	cves, err := c.fetchCVEPages(ctx, part, vendor, product, time.Time{}, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	if c.cveStore != nil {
+		c.cveStore.set(key, cveSet{FetchedAt: time.Now().UTC(), CVEs: cves})
+	}
+	return cves, nil
+}
+
+// fetchCVEPages pages through the NVD CVE API for one product. When start and
+// end are both set, the query is narrowed to CVEs last modified inside that
+// window (an incremental fetch, paged at the smaller date-range size); with
+// zero times it fetches every CVE referencing the product.
+func (c *Client) fetchCVEPages(ctx context.Context, part, vendor, product string, start, end time.Time) ([]CVE, error) {
 	match := fmt.Sprintf("cpe:2.3:%s:%s:%s:*:*:*:*:*:*:*:*", part, vendor, product)
+	windowed := !start.IsZero() && !end.IsZero()
+	perPage := maxResultsPerPage
+	if windowed {
+		perPage = dateRangeResultsPerPage
+	}
 	var all []CVE
 	startIndex := 0
 	for {
 		q := url.Values{}
 		q.Set("virtualMatchString", match)
-		q.Set("resultsPerPage", strconv.Itoa(maxResultsPerPage))
+		q.Set("resultsPerPage", strconv.Itoa(perPage))
+		if windowed {
+			q.Set("lastModStartDate", start.UTC().Format(time.RFC3339))
+			q.Set("lastModEndDate", end.UTC().Format(time.RFC3339))
+		}
 		if startIndex > 0 {
 			q.Set("startIndex", strconv.Itoa(startIndex))
 		}
@@ -350,6 +419,80 @@ func (c *Client) FetchCVEsForProduct(ctx context.Context, part, vendor, product 
 		startIndex += len(page.Vulnerabilities)
 	}
 	return all, nil
+}
+
+// productKey identifies a product in the CVE store by its CPE part, vendor,
+// and product.
+func productKey(part, vendor, product string) string {
+	return part + ":" + vendor + ":" + product
+}
+
+// incrementalWindow computes the date-range window for refreshing a set last
+// written at fetchedAt. It reports ok=false when the window would exceed
+// NVD's 120-day limit (the caller re-fetches the full list instead) or when
+// fetchedAt is unusable — zero, or clock-skewed to the future.
+func incrementalWindow(fetchedAt time.Time) (start, end time.Time, ok bool) {
+	if fetchedAt.IsZero() {
+		return time.Time{}, time.Time{}, false
+	}
+	end = time.Now().UTC()
+	start = fetchedAt.Add(-incrementalOverlap)
+	if end.Sub(start) > maxIncrementalAge || !start.Before(end) {
+		return time.Time{}, time.Time{}, false
+	}
+	return start, end, true
+}
+
+// mergeCVEs folds an incremental fetch's results into the stored set. The two
+// are combined by CVE ID, keeping the record with the more recent
+// lastModified: a CVE NVD has revised since the store was written is replaced
+// by the newer data, and everything else carries over untouched.
+func mergeCVEs(stored, updated []CVE) []CVE {
+	byID := make(map[string]CVE, len(stored))
+	var order []string
+	for _, cve := range stored {
+		if _, ok := byID[cve.ID]; !ok {
+			order = append(order, cve.ID)
+		}
+		byID[cve.ID] = cve
+	}
+	for _, cve := range updated {
+		if cur, ok := byID[cve.ID]; ok {
+			// Keep the newer record; an unparseable timestamp sorts as
+			// oldest, so a freshly fetched record wins a tie.
+			if !cveModified(cur).After(cveModified(cve)) {
+				byID[cve.ID] = cve
+			}
+			continue
+		}
+		order = append(order, cve.ID)
+		byID[cve.ID] = cve
+	}
+	merged := make([]CVE, 0, len(order))
+	for _, id := range order {
+		merged = append(merged, byID[id])
+	}
+	return merged
+}
+
+// cveModifiedLayouts are the ISO-8601 shapes NVD has been seen to use for a
+// CVE's lastModified field.
+var cveModifiedLayouts = []string{
+	time.RFC3339,
+	"2006-01-02T15:04:05.000Z07:00",
+	"2006-01-02T15:04:05.000",
+	"2006-01-02T15:04:05",
+}
+
+// cveModified parses a CVE's lastModified timestamp. It returns the zero time
+// when the field is absent or unparseable, which sorts as oldest.
+func cveModified(cve CVE) time.Time {
+	for _, layout := range cveModifiedLayouts {
+		if t, err := time.Parse(layout, strings.TrimSpace(cve.LastModified)); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 // cpeGroup aggregates dictionary entries that share one CPE product
