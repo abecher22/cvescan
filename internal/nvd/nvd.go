@@ -176,21 +176,31 @@ type Client struct {
 	cache   *cache.Cache
 	refresh bool
 	rl      *rateLimiter
+	// baseURL is the API root; tests point it at a local server.
+	baseURL string
+	// retryBase is the base delay of the transient-error backoff.
+	retryBase time.Duration
+	// limitWait is the pause after a rate-limit response (HTTP 403 or
+	// 429): the API's window is 30 seconds, so the wait outlasts it.
+	limitWait time.Duration
 }
 
 func NewClient(apiKey string, refresh bool, timeout time.Duration) *Client {
 	return &Client{
-		http:    &http.Client{Timeout: timeout},
-		apiKey:  strings.TrimSpace(apiKey),
-		cache:   cache.New(),
-		refresh: refresh,
-		rl:      newRateLimiter(strings.TrimSpace(apiKey) != ""),
+		http:      &http.Client{Timeout: timeout},
+		apiKey:    strings.TrimSpace(apiKey),
+		cache:     cache.New(),
+		refresh:   refresh,
+		rl:        newRateLimiter(strings.TrimSpace(apiKey) != ""),
+		baseURL:   nvdBaseURL,
+		retryBase: 10 * time.Second,
+		limitWait: 35 * time.Second,
 	}
 }
 
 // get performs a cached, rate-limited GET against the NVD API with retries.
 func (c *Client) get(ctx context.Context, endpoint string, query url.Values, ttl time.Duration) ([]byte, error) {
-	full := nvdBaseURL + endpoint + "?" + query.Encode()
+	full := c.baseURL + endpoint + "?" + query.Encode()
 
 	if !c.refresh {
 		if data, ok := c.cache.Get(full, ttl); ok {
@@ -219,7 +229,7 @@ func (c *Client) get(ctx context.Context, endpoint string, query url.Values, ttl
 		resp, err := c.http.Do(req)
 		if err != nil {
 			lastErr = err
-			if serr := util.SleepCtx(ctx, time.Duration(attempt+1)*10*time.Second); serr != nil {
+			if serr := util.SleepCtx(ctx, c.backoff(attempt)); serr != nil {
 				return nil, serr
 			}
 			continue
@@ -243,12 +253,12 @@ func (c *Client) get(ctx context.Context, endpoint string, query url.Values, ttl
 			if c.apiKey != "" && attempt >= 2 {
 				return nil, fmt.Errorf("%w — the API key may be invalid or revoked; check NVD_API_KEY", lastErr)
 			}
-			if serr := util.SleepCtx(ctx, 35*time.Second); serr != nil {
+			if serr := util.SleepCtx(ctx, c.limitWait); serr != nil {
 				return nil, serr
 			}
 		case resp.StatusCode >= 500:
 			lastErr = fmt.Errorf("NVD server error (HTTP %d)", resp.StatusCode)
-			if serr := util.SleepCtx(ctx, time.Duration(attempt+1)*10*time.Second); serr != nil {
+			if serr := util.SleepCtx(ctx, c.backoff(attempt)); serr != nil {
 				return nil, serr
 			}
 		default:
@@ -256,6 +266,12 @@ func (c *Client) get(ctx context.Context, endpoint string, query url.Values, ttl
 		}
 	}
 	return nil, fmt.Errorf("NVD request failed after %d attempts: %w", maxAttempts, lastErr)
+}
+
+// backoff is the retry delay after a failed attempt: one more base interval
+// each time, so transient hiccups clear without hammering the API.
+func (c *Client) backoff(attempt int) time.Duration {
+	return time.Duration(attempt+1) * c.retryBase
 }
 
 // Info is a resolved CPE product for an application name.
