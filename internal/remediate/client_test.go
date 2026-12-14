@@ -3,6 +3,7 @@ package remediate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,11 +23,12 @@ func TestSuggestRequiresAPIKey(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	if !strings.Contains(err.Error(), "XAI_API_KEY") && err != ErrNoAPIKey && err != ErrUnavailable {
-		// Suggest wraps provider errors; accept either form.
-		if !strings.Contains(err.Error(), "unavailable") && !strings.Contains(err.Error(), "XAI_API_KEY") {
-			t.Fatalf("err = %v", err)
-		}
+	// Suggest wraps provider errors; accept either form.
+	msg := err.Error()
+	if !strings.Contains(msg, "XAI_API_KEY") &&
+		!errors.Is(err, ErrNoAPIKey) && !errors.Is(err, ErrUnavailable) &&
+		!strings.Contains(msg, "unavailable") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

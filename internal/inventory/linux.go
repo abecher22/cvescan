@@ -93,7 +93,7 @@ func listApplicationsDpkg(ctx context.Context) ([]App, error) {
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, fmt.Errorf("dpkg-query not found")
 		}
-		return nil, fmt.Errorf("dpkg-query failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("dpkg-query failed: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	apps := parseDpkgQuery(string(out))
 	sort.Slice(apps, func(i, j int) bool {
@@ -163,7 +163,7 @@ func listApplicationsRpm(ctx context.Context) ([]App, error) {
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, fmt.Errorf("rpm not found")
 		}
-		return nil, fmt.Errorf("rpm failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("rpm failed: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	apps := parseRpmQuery(string(out))
 	sort.Slice(apps, func(i, j int) bool {
@@ -206,7 +206,7 @@ func listApplicationsPacman(ctx context.Context) ([]App, error) {
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, fmt.Errorf("pacman not found")
 		}
-		return nil, fmt.Errorf("pacman failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("pacman failed: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	apps := parsePacmanQuery(string(out))
 	sort.Slice(apps, func(i, j int) bool {
@@ -263,7 +263,7 @@ func listApplicationsSnap(ctx context.Context) ([]App, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("snap list failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("snap list failed: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	apps := parseSnapList(string(out))
 	sort.Slice(apps, func(i, j int) bool {
@@ -336,7 +336,7 @@ func listApplicationsFlatpak(ctx context.Context) ([]App, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("flatpak list failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("flatpak list failed: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	apps := parseFlatpakList(string(out))
 	sort.Slice(apps, func(i, j int) bool {
@@ -394,7 +394,7 @@ func DiskApplications(ctx context.Context, known map[string]bool) ([]App, error)
 func KernelVersion(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "uname", "-r").Output()
 	if err != nil {
-		return "", fmt.Errorf("uname -r failed: %v", err)
+		return "", fmt.Errorf("uname -r failed: %w", err)
 	}
 	v := kernelUpstreamVersion(strings.TrimSpace(string(out)))
 	if v == "" {

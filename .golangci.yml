@@ -1,9 +1,27 @@
 version: "2"
 
 # The default linter set (errcheck, govet, ineffassign, staticcheck, unused)
-# is enough for this codebase; the exclusions below carve out the patterns
-# the codebase means to keep.
+# plus the ones that guard this codebase's growth and error hygiene:
+# errorlint (wrapped errors stay wrapped), funlen/gocyclo (no runaway
+# functions), and dupl (shared helpers, not copy-paste). The exclusions
+# below carve out the patterns the codebase means to keep.
 linters:
+  enable:
+    - errorlint
+    - funlen
+    - gocyclo
+    - dupl
+  settings:
+    funlen:
+      # The TUI's key handlers and the report renderers are long but
+      # linear; the ceiling is there to catch growth, not to force a
+      # re-cut of switch dispatchers and field-by-field renderers.
+      lines: 100
+      statements: 80
+    gocyclo:
+      min-complexity: 35
+    dupl:
+      threshold: 160
   exclusions:
     rules:
       # The report writers ignore write errors on purpose: the table report

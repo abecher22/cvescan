@@ -164,7 +164,7 @@ func (c *Client) Query(ctx context.Context, ecosystem, name, version string) ([]
 		}
 		var resp queryResponse
 		if err := json.Unmarshal(body, &resp); err != nil {
-			return nil, fmt.Errorf("decoding OSV response: %v", err)
+			return nil, fmt.Errorf("decoding OSV response: %w", err)
 		}
 		all = append(all, resp.Vulns...)
 		if resp.NextPageToken == "" {

@@ -304,7 +304,7 @@ func (c *Client) ResolveCPE(ctx context.Context, appName, installedVersion strin
 		}
 		var page cpePage
 		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, fmt.Errorf("decoding NVD CPE response: %v", err)
+			return nil, fmt.Errorf("decoding NVD CPE response: %w", err)
 		}
 		products = append(products, page.Products...)
 		if len(page.Products) == 0 || len(products) >= page.TotalResults || startIndex > 20000 {
@@ -339,7 +339,7 @@ func (c *Client) FetchCVEsForProduct(ctx context.Context, part, vendor, product 
 		}
 		var page cvePage
 		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, fmt.Errorf("decoding NVD CVE response: %v", err)
+			return nil, fmt.Errorf("decoding NVD CVE response: %w", err)
 		}
 		for _, v := range page.Vulnerabilities {
 			all = append(all, v.CVE)

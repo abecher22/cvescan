@@ -37,7 +37,7 @@ func ListApplications(ctx context.Context) ([]App, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("system_profiler failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("system_profiler failed: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	out = bytes.TrimSpace(out)
 
@@ -46,12 +46,12 @@ func ListApplications(ctx context.Context) ([]App, error) {
 	var raw []rawApp
 	if len(out) > 0 && out[0] == '[' {
 		if err := json.Unmarshal(out, &raw); err != nil {
-			return nil, fmt.Errorf("parsing system_profiler output: %v", err)
+			return nil, fmt.Errorf("parsing system_profiler output: %w", err)
 		}
 	} else {
 		var wrapper map[string][]rawApp
 		if err := json.Unmarshal(out, &wrapper); err != nil {
-			return nil, fmt.Errorf("parsing system_profiler output: %v", err)
+			return nil, fmt.Errorf("parsing system_profiler output: %w", err)
 		}
 		for _, v := range wrapper {
 			raw = append(raw, v...)
@@ -81,7 +81,7 @@ func ListApplications(ctx context.Context) ([]App, error) {
 func OSVersion(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "sw_vers", "-productVersion").Output()
 	if err != nil {
-		return "", fmt.Errorf("sw_vers failed: %v", err)
+		return "", fmt.Errorf("sw_vers failed: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }

@@ -145,33 +145,8 @@ func detailContent(f report.Finding, width, selectedLink int, ruleTips, aiTips [
 		write(indentBlock(wrapText(f.Description, width-4), "  ") + "\n")
 	}
 
-	if len(ruleTips) > 0 || len(aiTips) > 0 {
-		write("\n")
-		write(detailSectionStyle.Render("Recommendations"))
-		write("\n")
-		writeTip := func(bullet, tip string) {
-			wrapped := wrapText(tip, max(8, width-6))
-			parts := strings.Split(wrapped, "\n")
-			write("  " + bullet + " " + parts[0] + "\n")
-			for _, p := range parts[1:] {
-				write("    " + p + "\n")
-			}
-		}
-		for _, tip := range ruleTips {
-			writeTip(detailDimStyle.Render("•"), tip)
-		}
-		if len(aiTips) > 0 {
-			write("\n")
-			write(detailDimStyle.Render("  AI suggestions (advisory)"))
-			write("\n")
-			for _, tip := range aiTips {
-				writeTip(tuiKeyStyle.Render("•"), tip)
-			}
-		} else {
-			write("\n")
-			write(detailDimStyle.Render("  Press a to ask AI for more tips (xai, chatgpt, gemini, claude, opencode)."))
-			write("\n")
-		}
+	if rec := recommendationsSection(width, ruleTips, aiTips); rec != "" {
+		write(rec)
 	}
 
 	if len(f.References) > 0 {
@@ -188,6 +163,43 @@ func detailContent(f report.Finding, width, selectedLink int, ruleTips, aiTips [
 		}
 	}
 	return b.String(), linkLine
+}
+
+// recommendationsSection renders the Recommendations section: the
+// deterministic rule tips, then any AI suggestions (or the prompt to ask
+// for them). It is "" when there are no tips at all.
+func recommendationsSection(width int, ruleTips, aiTips []string) string {
+	if len(ruleTips) == 0 && len(aiTips) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	writeTip := func(bullet, tip string) {
+		wrapped := wrapText(tip, max(8, width-6))
+		parts := strings.Split(wrapped, "\n")
+		b.WriteString("  " + bullet + " " + parts[0] + "\n")
+		for _, p := range parts[1:] {
+			b.WriteString("    " + p + "\n")
+		}
+	}
+	b.WriteString("\n")
+	b.WriteString(detailSectionStyle.Render("Recommendations"))
+	b.WriteString("\n")
+	for _, tip := range ruleTips {
+		writeTip(detailDimStyle.Render("•"), tip)
+	}
+	if len(aiTips) > 0 {
+		b.WriteString("\n")
+		b.WriteString(detailDimStyle.Render("  AI suggestions (advisory)"))
+		b.WriteString("\n")
+		for _, tip := range aiTips {
+			writeTip(tuiKeyStyle.Render("•"), tip)
+		}
+	} else {
+		b.WriteString("\n")
+		b.WriteString(detailDimStyle.Render("  Press a to ask AI for more tips (xai, chatgpt, gemini, claude, opencode)."))
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 // renderLink styles a reference URL as a hyperlink. Supporting terminals

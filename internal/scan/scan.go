@@ -132,54 +132,9 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		emit = func(Event) {}
 	}
 
-	var apps []inventory.App
-	var exts []extensions.Extension
-	if opts.Inventory != nil {
-		// The caller enumerated the inventory already; reuse it.
-		apps = opts.Inventory.Apps
-		exts = opts.Inventory.Extensions
-	} else {
-		emit(Event{Kind: EvPhase,
-			Text:  "Enumerating installed applications…",
-			Plain: enumerationHint(),
-		})
-		var err error
-		apps, err = inventory.ListApplications(ctx)
-		if err != nil {
-			return nil, err
-		}
-
-		known := make(map[string]bool, len(apps))
-		for _, a := range apps {
-			known[strings.ToLower(a.Name)] = true
-		}
-		extra, err := inventory.DiskApplications(ctx, known)
-		if err != nil {
-			emit(Event{Kind: EvNote, Text: fmt.Sprintf("warning: disk enumeration failed: %v", err)})
-		} else if len(extra) > 0 {
-			if opts.Verbose {
-				names := make([]string, len(extra))
-				for i, a := range extra {
-					names[i] = a.Name
-				}
-				emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: added %d app(s) missing from system_profiler: %s", len(extra), strings.Join(names, ", "))})
-			}
-			apps = append(apps, extra...)
-		}
-
-		if brew := inventory.HomebrewApplications(ctx); len(brew) > 0 {
-			apps = append(apps, brew...)
-			if opts.Verbose {
-				emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: added %d Homebrew formula(s)", len(brew))})
-			}
-		}
-
-		if lang := inventory.LanguagePackages(ctx); len(lang) > 0 {
-			apps = append(apps, lang...)
-			if opts.Verbose {
-				emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: added %d language package(s) (pip, npm, gem, cargo, go install)", len(lang))})
-			}
-		}
+	apps, exts, err := enumerateInventory(ctx, opts, emit)
+	if err != nil {
+		return nil, err
 	}
 
 	osVersion, err := inventory.OSVersion(ctx)
@@ -281,6 +236,61 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 	result.Summarize()
 	emit(Event{Kind: EvDone, Result: result})
 	return result, nil
+}
+
+// enumerateInventory builds the application inventory and the browser
+// extensions: the caller's pre-enumerated bundle when it has one, else a
+// full pass — the distro/system enumeration, then the disk bundles,
+// Homebrew formulae, and language packages that fill its gaps. Only a
+// failed application enumeration is an error; the gap-fillers are
+// best-effort and report through emit.
+func enumerateInventory(ctx context.Context, opts Options, emit func(Event)) ([]inventory.App, []extensions.Extension, error) {
+	if opts.Inventory != nil {
+		// The caller enumerated the inventory already; reuse it.
+		return opts.Inventory.Apps, opts.Inventory.Extensions, nil
+	}
+
+	emit(Event{Kind: EvPhase,
+		Text:  "Enumerating installed applications…",
+		Plain: enumerationHint(),
+	})
+	apps, err := inventory.ListApplications(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	known := make(map[string]bool, len(apps))
+	for _, a := range apps {
+		known[strings.ToLower(a.Name)] = true
+	}
+	extra, err := inventory.DiskApplications(ctx, known)
+	if err != nil {
+		emit(Event{Kind: EvNote, Text: fmt.Sprintf("warning: disk enumeration failed: %v", err)})
+	} else if len(extra) > 0 {
+		if opts.Verbose {
+			names := make([]string, len(extra))
+			for i, a := range extra {
+				names[i] = a.Name
+			}
+			emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: added %d app(s) missing from system_profiler: %s", len(extra), strings.Join(names, ", "))})
+		}
+		apps = append(apps, extra...)
+	}
+
+	if brew := inventory.HomebrewApplications(ctx); len(brew) > 0 {
+		apps = append(apps, brew...)
+		if opts.Verbose {
+			emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: added %d Homebrew formula(s)", len(brew))})
+		}
+	}
+
+	if lang := inventory.LanguagePackages(ctx); len(lang) > 0 {
+		apps = append(apps, lang...)
+		if opts.Verbose {
+			emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: added %d language package(s) (pip, npm, gem, cargo, go install)", len(lang))})
+		}
+	}
+	return apps, nil, nil
 }
 
 // scanWorkers is the size of the worker pool that scans targets in
