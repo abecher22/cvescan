@@ -67,12 +67,22 @@ make build   # builds ./bin/cvescan
    ranges (`versionStartIncluding`, `versionEndExcluding`, …) against the
    version you actually have installed, so results are version-accurate
    rather than keyword noise.
+5. **Exploit intelligence** — cross-references every finding against the
+   CISA Known Exploited Vulnerabilities catalog and FIRST.org's EPSS
+   scores, so the report says which CVEs are confirmed exploited in the
+   wild and how likely the rest are — see
+   [Exploit intelligence](#exploit-intelligence).
 
 Language packages take a different route: the NVD CPE dictionary has almost
 no CPEs for them, so they are checked against **OSV.dev** — the open
 vulnerability database that records advisories per package ecosystem — which
 matches the installed version server-side in one request per package; see
 [Language packages](#language-packages).
+
+A scan reports what it could not check, too: targets whose lookups failed
+are listed in the result's `errors` array — and, in SARIF, as run-level
+notifications — so a consumer can tell "never checked" from
+"checked-and-clean". The table shows the count; `--verbose` lists them.
 
 Responses are cached on disk in `~/Library/Caches/cvescan` (CPE dictionary
 for 30 days, CVE data for 24 hours), so repeat scans are fast and need far
@@ -99,6 +109,34 @@ banner** (right side), and as a `risk` object in `--json` output (`score`,
 `level`, `worstCve`, `worstApp`). In the TUI it updates live as findings are
 confirmed. Under the score in the header, a tally counts the CVEs found and
 breaks them down by severity band — e.g. `12 CVEs · 2C 5H 3M 2L`.
+
+## Exploit intelligence
+
+Every scan ends by cross-referencing its findings against two public
+sources of exploit intelligence:
+
+- **CISA KEV** — the [Known Exploited Vulnerabilities
+  catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog):
+  CVEs confirmed exploited in the wild. A finding in the catalog carries
+  the catalog's remediation due date.
+- **EPSS** — FIRST.org's [Exploit Prediction Scoring
+  System](https://www.first.org/epss/): the probability (0–1) that a CVE
+  is exploited in the wild within 30 days.
+
+Where they show up:
+
+- The TUI marks a KEV finding's CVE with a ⚡ in the table, and the detail
+  pane carries an **Exploit intelligence** section (KEV membership and due
+  date, EPSS score).
+- `--json` carries `kev`, `kevDueDate`, and `epss` on each finding.
+- `--sarif` carries them as result properties (`kev`, `kevDueDate`,
+  `epss`).
+- The AI remediation prompt includes them, so suggestions weigh confirmed
+  exploitation.
+
+Both feeds are cached on disk for 24 hours, like the NVD and OSV data, and
+the lookup is best-effort: a source that cannot be reached is reported as a
+warning and the scan continues without it.
 
 ## Usage
 
@@ -213,6 +251,12 @@ app, version, and range in the message and the CVSS score in the
 `security-severity` property platforms sort and filter by. The SARIF level
 mirrors the severity band: CRITICAL and HIGH are `error`s, MEDIUM a
 `warning`, LOW and unrated findings `note`s.
+
+Each result also carries a `partialFingerprints` value — a stable hash of
+the CVE, the app, and its version — so code scanning platforms dedupe
+findings across uploads instead of re-reporting everything as new. Scan
+targets that failed to scan ride along as run-level `notifications`, so an
+incomplete scan is visible to the platform too.
 
 ```sh
 # Scan and upload to GitHub code scanning
@@ -459,10 +503,13 @@ cron jobs behave exactly as before. `--tui` forces the TUI even when the
 output is piped.
 
 The main pane is the table of CVE findings, with severity color-coded
-(CRITICAL magenta, HIGH red, MEDIUM yellow, LOW blue). Pressing `enter` (or
-`d`) on a row opens a detail pane with everything the scan kept about that
-CVE: affected app and version, affected range, published/modified dates,
-CVSS score, vector, and version, the full description, and every reference
+(CRITICAL magenta, HIGH red, MEDIUM yellow, LOW blue); a finding the CISA
+catalog confirms is exploited in the wild carries a ⚡ beside its CVE.
+Pressing `enter` (or `d`) on a row opens a detail pane with everything the
+scan kept about that CVE: affected app and version, affected range,
+published/modified dates, CVSS score, vector, and version, an Exploit
+intelligence section when the scan enriched the finding (CISA KEV
+membership and due date, EPSS), the full description, and every reference
 URL. `--json` output carries the same detail (references, CVSS vector,
 last-modified), plus a `schemaVersion` field identifying the output format.
 
