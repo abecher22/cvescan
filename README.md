@@ -198,6 +198,7 @@ is piped) it falls back to a per-app progress list.
 | --- | --- | --- |
 | `--json` | off | Print results as JSON instead of a table |
 | `--sarif` | off | Print results as SARIF 2.1.0 instead of a table (mutually exclusive with `--json`) |
+| `--sbom` | — | Export the installed-software inventory as an SBOM: `spdx` or `cyclonedx` (mutually exclusive with the other outputs — see [SBOM export](#sbom-export)) |
 | `--apps` | all | Comma-separated terms; only scan apps whose name contains one |
 | `--all` | off | Include everything, not just the user-facing applications |
 | `--no-os` | off | Skip the built-in OS target (macOS, Linux kernel) |
@@ -325,6 +326,35 @@ SARIF runs are always headless (like `--json`), and `--fail-on` gates on
 the findings exactly as it does for the other outputs. `--json` and
 `--sarif` are mutually exclusive. A `--diff` comparison rides along in
 `--json` output; the SARIF document describes the current findings only.
+
+## SBOM export
+
+`--sbom spdx` or `--sbom cyclonedx` writes the machine's installed software
+as a [Software Bill of Materials](https://en.wikipedia.org/wiki/Software_bill_of_materials)
+— the inventory a vulnerability scanner or supply-chain tool consumes, not a
+list of CVEs. The document describes every enumerated piece of software:
+applications, Homebrew formulae, distro packages, language packages, and
+browser extensions, each with its name and version.
+
+```sh
+# SPDX 2.3 JSON
+./bin/cvescan --sbom spdx > sbom.spdx.json
+
+# CycloneDX 1.5 JSON
+./bin/cvescan --sbom cyclonedx > sbom.cdx.json
+```
+
+Language packages additionally carry a [Package URL](https://github.com/package-url/purl-spec)
+(purl) — `pkg:pypi/…`, `pkg:npm/…`, `pkg:gem/…`, `pkg:cargo/…`,
+`pkg:golang/…` — the ecosystem identifier dependency tooling matches
+advisories against. The other sources have no standard purl type and are
+listed by name and version alone; each CycloneDX component records its
+inventory source as a `cvescan:source` property.
+
+An SBOM run is always headless (like `--json` and `--sarif`), never touches
+the scan history, and makes no NVD or OSV calls — it only enumerates the
+installed software. It cannot be combined with `--json`, `--sarif`, `--load`,
+or `--diff`.
 
 ## NVD API key (recommended)
 

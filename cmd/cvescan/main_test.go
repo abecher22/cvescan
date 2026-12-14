@@ -13,6 +13,7 @@ import (
 
 	"github.com/abecher22/cvescan/internal/config"
 	"github.com/abecher22/cvescan/internal/history"
+	"github.com/abecher22/cvescan/internal/inventory"
 	"github.com/abecher22/cvescan/internal/report"
 	"github.com/abecher22/cvescan/internal/scan"
 )
@@ -119,6 +120,33 @@ func TestValidateOptions(t *testing.T) {
 	}
 }
 
+func TestValidateOptionsSBOM(t *testing.T) {
+	// Both SBOM formats are valid on their own.
+	for _, format := range []string{"spdx", "cyclonedx"} {
+		if err := validateOptions(scan.Options{SBOM: format}); err != nil {
+			t.Errorf("validateOptions(sbom=%s) = %v, want nil", format, err)
+		}
+	}
+	// An unknown format is rejected.
+	if err := validateOptions(scan.Options{SBOM: "xml"}); err == nil {
+		t.Error("validateOptions(bad sbom format) = nil, want an error")
+	}
+	// --sbom cannot be combined with another output format.
+	if err := validateOptions(scan.Options{SBOM: "spdx", JSONOut: true}); err == nil {
+		t.Error("validateOptions(sbom+json) = nil, want an error")
+	}
+	if err := validateOptions(scan.Options{SBOM: "spdx", SARIFOut: true}); err == nil {
+		t.Error("validateOptions(sbom+sarif) = nil, want an error")
+	}
+	// --sbom cannot be combined with a saved-result replay.
+	if err := validateOptions(scan.Options{SBOM: "spdx", Load: "saved.json"}); err == nil {
+		t.Error("validateOptions(sbom+load) = nil, want an error")
+	}
+	if err := validateOptions(scan.Options{SBOM: "spdx", Diff: "baseline.json"}); err == nil {
+		t.Error("validateOptions(sbom+diff) = nil, want an error")
+	}
+}
+
 func TestFailOnExit(t *testing.T) {
 	high := &report.Result{Findings: []report.Finding{finding("Safari", "CVE-1", "HIGH", 7.5)}}
 	low := &report.Result{Findings: []report.Finding{finding("Safari", "CVE-2", "LOW", 3.0)}}
@@ -174,6 +202,79 @@ func TestWriteResultRoutesFormat(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "Safari") || !strings.Contains(buf.String(), "CVE-1") {
 		t.Errorf("table output missing expected content:\n%s", buf.String())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// --sbom export
+// ---------------------------------------------------------------------------
+
+// stubBundle replaces the inventory enumeration with a canned bundle for the
+// duration of the test.
+func stubBundle(t *testing.T, bundle inventory.Bundle) {
+	t.Helper()
+	old := listBundle
+	listBundle = func(context.Context) inventory.Bundle { return bundle }
+	t.Cleanup(func() { listBundle = old })
+}
+
+func TestRunSBOMExport(t *testing.T) {
+	dir := headless(t)
+	stubBundle(t, inventory.Bundle{
+		Apps: []inventory.App{
+			{Name: "requests", Version: "2.28.0", Source: "pip"},
+			{Name: "Safari", Version: "26.1", Source: "apple", Path: "/Applications/Safari.app"},
+		},
+	})
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), scan.Options{SBOM: "spdx"}, false, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "SPDXRef-DOCUMENT") || !strings.Contains(out, "pkg:pypi/requests@2.28.0") {
+		t.Errorf("SPDX output missing expected content:\n%s", out)
+	}
+	// An SBOM export never joins the scan history.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("history holds %d entries, want 0 for an SBOM export", len(entries))
+	}
+
+	stdout.Reset()
+	if err := run(context.Background(), scan.Options{SBOM: "cyclonedx"}, false, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "CycloneDX") || !strings.Contains(stdout.String(), "pkg:pypi/requests@2.28.0") {
+		t.Errorf("CycloneDX output missing expected content:\n%s", stdout.String())
+	}
+}
+
+func TestRunSBOMEnumerationError(t *testing.T) {
+	headless(t)
+	stubBundle(t, inventory.Bundle{Err: errors.New("enumeration failed")})
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), scan.Options{SBOM: "spdx"}, false, &stdout, &stderr); err == nil {
+		t.Fatal("expected the enumeration error to surface")
+	}
+}
+
+func TestRunMainSBOM(t *testing.T) {
+	// Keep any real config file out of the precedence path.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	stubBundle(t, inventory.Bundle{
+		Apps: []inventory.App{{Name: "requests", Version: "2.28.0", Source: "pip"}},
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runMain(context.Background(), []string{"--sbom", "cyclonedx"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d, want 0\nstderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "CycloneDX") {
+		t.Errorf("stdout missing CycloneDX content:\n%s", stdout.String())
 	}
 }
 

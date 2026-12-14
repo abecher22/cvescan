@@ -34,9 +34,15 @@ type Options struct {
 	NoExtensions bool
 	TUI          bool
 	NoTUI        bool
-	Load         string
-	AppsFilter   string
-	FailOn       string
+
+	// SBOM names the SBOM format to export (--sbom spdx, --sbom cyclonedx).
+	// It is an export mode, not a scan: the run enumerates the inventory and
+	// writes the document instead of scanning for CVEs.
+	SBOM string
+
+	Load       string
+	AppsFilter string
+	FailOn     string
 	// Diff names a saved --json result to compare this run against; the
 	// comparison is headless (the TUI does not open for a diff run).
 	Diff    string
@@ -122,11 +128,11 @@ type Event struct {
 }
 
 // UseTUI reports whether the interactive TUI should open: by default on a
-// terminal, unless --json, --sarif, --no-tui, or --diff was given. --tui
-// forces it. A diff run is always headless: the comparison is a report, not
-// a session.
+// terminal, unless --json, --sarif, --sbom, --no-tui, or --diff was given.
+// --tui forces it. A diff run is always headless: the comparison is a report,
+// not a session. An SBOM run is headless too: it exports a document.
 func UseTUI(opts Options, stdoutTTY bool) bool {
-	return !opts.JSONOut && !opts.SARIFOut && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
+	return !opts.JSONOut && !opts.SARIFOut && opts.SBOM == "" && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
 }
 
 // Execute performs the full scan, reporting progress through emit (a nil

@@ -35,8 +35,10 @@ import (
 
 	"github.com/abecher22/cvescan/internal/config"
 	"github.com/abecher22/cvescan/internal/history"
+	"github.com/abecher22/cvescan/internal/inventory"
 	"github.com/abecher22/cvescan/internal/remediate"
 	"github.com/abecher22/cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/sbom"
 	"github.com/abecher22/cvescan/internal/scan"
 	"github.com/abecher22/cvescan/internal/tui"
 	"github.com/abecher22/cvescan/internal/ui"
@@ -58,6 +60,7 @@ var (
 	executeScan      = scan.Execute
 	newHistoryStore  = history.New
 	stdoutIsTerminal = ui.StdoutIsTerminal
+	listBundle       = inventory.ListBundle
 )
 
 func main() {
@@ -119,6 +122,7 @@ func parseFlags(args []string, stderr io.Writer) (*flags, error) {
 	fs.SetOutput(stderr)
 	fs.BoolVar(&f.opts.JSONOut, "json", false, "print results as JSON")
 	fs.BoolVar(&f.opts.SARIFOut, "sarif", false, "print results as SARIF 2.1.0 (for code scanning platforms)")
+	fs.StringVar(&f.opts.SBOM, "sbom", "", "export the installed-software inventory as an SBOM (spdx, cyclonedx)")
 	fs.BoolVar(&f.opts.Refresh, "refresh", false, "ignore cached NVD responses and re-fetch")
 	fs.BoolVar(&f.opts.All, "all", false, "include everything, not just the user-facing applications")
 	fs.BoolVar(&f.opts.NoOS, "no-os", false, "skip the built-in OS target (macOS, Linux kernel)")
@@ -140,6 +144,8 @@ func parseFlags(args []string, stderr io.Writer) (*flags, error) {
 		return nil, err
 	}
 	fs.Visit(func(fl *flag.Flag) { f.set[fl.Name] = true })
+	// Normalize the SBOM format so validation and routing see one shape.
+	f.opts.SBOM = strings.ToLower(strings.TrimSpace(f.opts.SBOM))
 	return f, nil
 }
 
@@ -224,10 +230,17 @@ func setEnvIfUnset(name, value string) {
 }
 
 // run validates the options, then performs the scan or replays a saved
-// result, writing the result to stdout and diagnostics to stderr.
+// result, writing the result to stdout and diagnostics to stderr. An --sbom
+// run exports the installed-software inventory and returns before any scan.
 func run(ctx context.Context, opts scan.Options, noHistory bool, stdout, stderr io.Writer) error {
 	if err := validateOptions(opts); err != nil {
 		return err
+	}
+
+	// --sbom is an export, not a scan: enumerate the inventory and write the
+	// SBOM document. It never touches the history or the NVD.
+	if opts.SBOM != "" {
+		return writeSBOM(ctx, opts, stdout)
 	}
 
 	// Resolve the "last" shorthands of --load and --diff before the run:
@@ -311,8 +324,9 @@ func run(ctx context.Context, opts scan.Options, noHistory bool, stdout, stderr 
 }
 
 // validateOptions rejects option combinations and values the run cannot
-// honor: an unknown --fail-on band, --json with --sarif, a negative
-// --workers.
+// honor: an unknown --fail-on band, --json with --sarif, an --sbom combined
+// with another output or a saved-result replay, an unknown SBOM format, and a
+// negative --workers.
 func validateOptions(opts scan.Options) error {
 	if err := validateFailOn(opts.FailOn); err != nil {
 		return err
@@ -320,10 +334,33 @@ func validateOptions(opts scan.Options) error {
 	if opts.JSONOut && opts.SARIFOut {
 		return errors.New("choose one of --json or --sarif, not both")
 	}
+	if opts.SBOM != "" {
+		if err := validateSBOM(opts); err != nil {
+			return err
+		}
+	}
 	if opts.Workers < 0 {
 		return fmt.Errorf("invalid --workers %d: want a positive number", opts.Workers)
 	}
 	return nil
+}
+
+// validateSBOM rejects an --sbom run combined with another output format or a
+// saved-result replay, and an unknown SBOM format. The SBOM export describes
+// the inventory on this machine, so it has no meaning alongside --json,
+// --sarif, --load, or --diff.
+func validateSBOM(opts scan.Options) error {
+	if opts.JSONOut || opts.SARIFOut {
+		return errors.New("choose one of --sbom, --json, or --sarif, not both")
+	}
+	if opts.Load != "" || opts.Diff != "" {
+		return errors.New("--sbom exports the installed-software inventory; it cannot be combined with --load or --diff")
+	}
+	switch opts.SBOM {
+	case "spdx", "cyclonedx":
+		return nil
+	}
+	return fmt.Errorf("invalid --sbom %q: want spdx or cyclonedx", opts.SBOM)
 }
 
 // saveHistory records a finished scan in the scan history. It is
@@ -355,6 +392,24 @@ func writeResult(result *report.Result, opts scan.Options, w io.Writer) error {
 		report.WriteTable(w, result, opts.Verbose)
 		return nil
 	}
+}
+
+// writeSBOM enumerates the installed software and writes it as an SBOM in the
+// format --sbom names. It is the --sbom export path: no CVE scan, no history,
+// no NVD. A failed enumeration is the run's error.
+func writeSBOM(ctx context.Context, opts scan.Options, w io.Writer) error {
+	bundle := listBundle(ctx)
+	if bundle.Err != nil {
+		return bundle.Err
+	}
+	switch opts.SBOM {
+	case "spdx":
+		return sbom.WriteSPDX(w, bundle)
+	case "cyclonedx":
+		return sbom.WriteCycloneDX(w, bundle)
+	}
+	// Unreachable: validateOptions rejected an unknown format already.
+	return fmt.Errorf("invalid --sbom %q", opts.SBOM)
 }
 
 // attachDiff loads the previous scan named by --diff and attaches the
