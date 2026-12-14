@@ -5,22 +5,35 @@ package tui
 // and the table vocabulary in view.go.
 
 import (
+	"cmp"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/abecher22/cvescan/internal/report"
+	"github.com/abecher22/cvescan/internal/severity"
+	"github.com/abecher22/cvescan/internal/version"
 )
 
 // ---------------------------------------------------------------------------
 // Rows, cursor, and filtering
 // ---------------------------------------------------------------------------
 
-// rebuildRows applies the current filter to the findings and refreshes the
-// visible rows, clamping the cursor.
+// rebuildRows applies the current filter and the active sort key to the
+// findings and refreshes the visible rows, clamping the cursor. With no sort
+// key set the rows keep the report's own order (severity first while a scan
+// builds, the saved order when a result is loaded).
 func (m *tuiModel) rebuildRows() {
-	m.rows = filterFindings(m.findings, m.filterText)
+	kept := filterFindings(m.findings, m.filterText)
+	if m.sortKey != "" {
+		// Sort a copy so the cached master list keeps its own order.
+		sorted := append([]report.Finding(nil), kept...)
+		sortFindings(sorted, m.sortKey, m.sortDesc)
+		kept = sorted
+	}
+	m.rows = kept
 	m.nav.clamp(len(m.rows))
 }
 
@@ -43,6 +56,86 @@ func filterFindings(findings []report.Finding, query string) []report.Finding {
 		}
 	}
 	return kept
+}
+
+// sortFindings orders findings by key, reversed when desc is set. It is a
+// stable sort, so findings that compare equal keep the order rebuildRows
+// handed it.
+func sortFindings(items []report.Finding, key string, desc bool) {
+	sort.SliceStable(items, func(i, j int) bool {
+		c := compareFindings(items[i], items[j], key)
+		if desc {
+			return c > 0
+		}
+		return c < 0
+	})
+}
+
+// compareFindings compares two findings by the active sort key, falling back
+// to app name and CVE ID so the order is deterministic.
+func compareFindings(a, b report.Finding, key string) int {
+	var c int
+	switch key {
+	case "severity":
+		c = severity.Rank(a.Severity) - severity.Rank(b.Severity)
+	case "score":
+		c = cmp.Compare(a.Score, b.Score)
+	case "app":
+		c = strings.Compare(strings.ToLower(a.App), strings.ToLower(b.App))
+	case "version":
+		c = version.Compare(a.AppVersion, b.AppVersion)
+	case "cve":
+		c = strings.Compare(a.CVEID, b.CVEID)
+	case "affected":
+		c = strings.Compare(a.AffectedRange, b.AffectedRange)
+	}
+	if c == 0 {
+		c = strings.Compare(strings.ToLower(a.App), strings.ToLower(b.App))
+	}
+	if c == 0 {
+		c = strings.Compare(a.CVEID, b.CVEID)
+	}
+	return c
+}
+
+// sortLabel names a sort key for the status line.
+func sortLabel(key string) string {
+	switch key {
+	case "severity":
+		return "severity"
+	case "score":
+		return "score"
+	case "app":
+		return "app"
+	case "version":
+		return "version"
+	case "cve":
+		return "CVE"
+	case "affected":
+		return "affected range"
+	default:
+		return key
+	}
+}
+
+// sortTitleKey maps a findings column title to its sort key.
+func sortTitleKey(title string) string {
+	switch title {
+	case "SEVERITY":
+		return "severity"
+	case "SCORE":
+		return "score"
+	case "APP":
+		return "app"
+	case "VERSION":
+		return "version"
+	case "CVE":
+		return "cve"
+	case "AFFECTED":
+		return "affected"
+	default:
+		return ""
+	}
 }
 
 // moveCursor shifts the selection and keeps it visible.
@@ -107,7 +200,13 @@ func (m tuiModel) renderTable() string {
 
 	var hdr []string
 	for _, c := range cols {
-		hdr = append(hdr, padCell(tuiHeaderRowStyle.Render(c.title), c.width))
+		// The active sort column is marked with an underline, matching the
+		// software screen.
+		style := tuiHeaderRowStyle
+		if sortTitleKey(c.title) == m.sortKey {
+			style = tuiHeaderRowStyle.Underline(true)
+		}
+		hdr = append(hdr, padCell(style.Render(c.title), c.width))
 	}
 	lines := []string{strings.Join(hdr, "  ")}
 

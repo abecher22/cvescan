@@ -537,6 +537,7 @@ Keys (k9s conventions):
 | `g` / `G` | top / bottom |
 | `ctrl-d` / `ctrl-u`, `pgdn` / `pgup` | half page / page |
 | `/` | filter (CVE, app, version, severity, affected range) |
+| `S` / `o` / `a` / `v` / `c` / `f` | sort by severity / score / app / version / CVE / affected range |
 | `s` | installed software screen |
 | `R` | rescan from scratch (cancels a scan in progress) |
 | `enter` / `d` | open CVE details |
@@ -544,6 +545,11 @@ Keys (k9s conventions):
 | `?` | help |
 | `esc` | clear the filter; go back from details/help/software |
 | `q`, `ctrl-c` | quit |
+
+On the CVE list, `S` / `o` / `a` / `v` / `c` / `f` sort by severity / score /
+app / version / CVE / affected range — the risk columns (`S`, `o`) open
+worst-first, the name-like columns open ascending, and pressing the same key
+again reverses the direction; the sorted column's header is underlined.
 
 On the software screen: `n` / `v` / `d` / `t` sort by name / version /
 installed date / type (press again to reverse), `e` toggles a

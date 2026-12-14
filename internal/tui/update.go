@@ -272,11 +272,43 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.rescan()
 	case "y":
 		return m.yankSelected()
+	case "S":
+		m.setSort("severity")
+	case "o":
+		m.setSort("score")
+	case "a":
+		m.setSort("app")
+	case "v":
+		m.setSort("version")
+	case "c":
+		m.setSort("cve")
+	case "f":
+		m.setSort("affected")
 	case "?":
 		m.helpFrom = tuiScan
 		m.mode = tuiHelp
 	}
 	return m, nil
+}
+
+// setSort sorts the findings list by key. Pressing the active key again
+// reverses the direction. The risk columns (severity, score) open
+// worst-first; the name-like columns (app, version, CVE, affected range)
+// open ascending.
+func (m *tuiModel) setSort(key string) {
+	if m.sortKey == key {
+		m.sortDesc = !m.sortDesc
+	} else {
+		m.sortKey = key
+		m.sortDesc = key == "severity" || key == "score"
+	}
+	m.rebuildRows()
+	m.nav.gotoTop()
+	dir := "ascending"
+	if m.sortDesc {
+		dir = "descending"
+	}
+	m.note = fmt.Sprintf("sorted by %s (%s)", sortLabel(m.sortKey), dir)
 }
 
 // handleIntroKey skips the intro banner: q quits, any other key advances

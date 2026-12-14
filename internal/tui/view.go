@@ -327,6 +327,7 @@ func (m tuiModel) renderFooter() string {
 	default:
 		keys = [][2]string{
 			{"j/k", "move"}, {"g/G", "top/bottom"}, {"/", "filter"},
+			{"S/o/a/v/c/f", "sort"},
 			{"s", "software"}, {"R", "rescan"}, {"enter", "details"},
 			{"y", "yank"}, {"?", "help"}, {"q", "quit"},
 		}
@@ -355,6 +356,13 @@ func (m tuiModel) renderHelp() string {
 		{"g / G", "top / bottom"},
 		{"ctrl-d/u", "half page"},
 		{"/", "filter"},
+		{"S", "sort by severity"},
+		{"o", "sort by score"},
+		{"a", "sort by app"},
+		{"v", "sort by version"},
+		{"c", "sort by CVE"},
+		{"f", "sort by affected range"},
+		{"(same key again)", "reverse the direction"},
 		{"s", "installed software"},
 		{"R", "rescan from scratch"},
 		{"enter / d", "CVE details"},

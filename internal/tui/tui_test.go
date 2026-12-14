@@ -992,3 +992,140 @@ func TestRescanKeepsSoftwareList(t *testing.T) {
 		t.Fatalf("software=%d loading=%v", len(m.software), m.swLoading)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Findings list sorting
+// ---------------------------------------------------------------------------
+
+// sortSampleFindings returns four findings whose columns each order
+// distinctly, so every sort key has an unambiguous expected result.
+func sortSampleFindings() []report.Finding {
+	return []report.Finding{
+		{App: "Safari", AppVersion: "18.0", CVEID: "CVE-2026-0001", Severity: "CRITICAL", Score: 9.8, AffectedRange: "<18.1"},
+		{App: "Chrome", AppVersion: "120.0", CVEID: "CVE-2026-0002", Severity: "MEDIUM", Score: 5.0, AffectedRange: "<121.0"},
+		{App: "Docker", AppVersion: "4.36", CVEID: "CVE-2026-0003", Severity: "HIGH", Score: 8.1, AffectedRange: "<4.37"},
+		{App: "Firefox", AppVersion: "133", CVEID: "CVE-2026-0004", Severity: "LOW", Score: 3.1, AffectedRange: "<134"},
+	}
+}
+
+func findingApps(findings []report.Finding) []string {
+	apps := make([]string, len(findings))
+	for i, f := range findings {
+		apps[i] = f.App
+	}
+	return apps
+}
+
+func TestSortFindings(t *testing.T) {
+	cases := []struct {
+		key  string
+		desc bool
+		want string
+	}{
+		{"severity", false, "Firefox,Chrome,Docker,Safari"},
+		{"severity", true, "Safari,Docker,Chrome,Firefox"},
+		{"score", false, "Firefox,Chrome,Docker,Safari"},
+		{"score", true, "Safari,Docker,Chrome,Firefox"},
+		{"app", false, "Chrome,Docker,Firefox,Safari"},
+		{"app", true, "Safari,Firefox,Docker,Chrome"},
+		{"version", false, "Docker,Safari,Chrome,Firefox"},
+		{"version", true, "Firefox,Chrome,Safari,Docker"},
+		{"cve", false, "Safari,Chrome,Docker,Firefox"},
+		{"cve", true, "Firefox,Docker,Chrome,Safari"},
+		{"affected", false, "Chrome,Firefox,Safari,Docker"},
+		{"affected", true, "Docker,Safari,Firefox,Chrome"},
+	}
+	for _, tc := range cases {
+		findings := sortSampleFindings()
+		sortFindings(findings, tc.key, tc.desc)
+		if got := strings.Join(findingApps(findings), ","); got != tc.want {
+			t.Errorf("sort %s desc=%v: got %s, want %s", tc.key, tc.desc, got, tc.want)
+		}
+	}
+}
+
+func TestFindingsScreenSortKeys(t *testing.T) {
+	m := newTUIModel(&report.Result{Findings: sortSampleFindings()})
+	m.width, m.height = 120, 40
+	m.rebuildRows()
+
+	key := func(r rune) {
+		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = updated.(tuiModel)
+	}
+
+	// S sorts by severity, worst first; pressing it again reverses.
+	key('S')
+	if m.sortKey != "severity" || !m.sortDesc {
+		t.Fatalf("after S: key=%q desc=%v", m.sortKey, m.sortDesc)
+	}
+	if got := strings.Join(findingApps(m.rows), ","); got != "Safari,Docker,Chrome,Firefox" {
+		t.Fatalf("severity desc: %s", got)
+	}
+	if !strings.Contains(m.note, "severity") {
+		t.Fatalf("note = %q", m.note)
+	}
+	key('S')
+	if m.sortKey != "severity" || m.sortDesc {
+		t.Fatalf("after second S: key=%q desc=%v", m.sortKey, m.sortDesc)
+	}
+	if got := strings.Join(findingApps(m.rows), ","); got != "Firefox,Chrome,Docker,Safari" {
+		t.Fatalf("severity asc: %s", got)
+	}
+
+	// a switches to app sorting (ascending by default).
+	key('a')
+	if m.sortKey != "app" || m.sortDesc {
+		t.Fatalf("after a: key=%q desc=%v", m.sortKey, m.sortDesc)
+	}
+	if got := strings.Join(findingApps(m.rows), ","); got != "Chrome,Docker,Firefox,Safari" {
+		t.Fatalf("app asc: %s", got)
+	}
+
+	// v, c, o, and f each set their own key.
+	for _, tc := range []struct {
+		r    rune
+		want string
+	}{
+		{'v', "version"}, {'c', "cve"}, {'o', "score"}, {'f', "affected"},
+	} {
+		key(tc.r)
+		if m.sortKey != tc.want {
+			t.Fatalf("after %c: key=%q, want %q", tc.r, m.sortKey, tc.want)
+		}
+	}
+}
+
+func TestSortKeyDoesNotHijackDetails(t *testing.T) {
+	// Regression: the sort keys are new; d and enter must still open the
+	// detail pane rather than sorting.
+	m := newTUIModel(&report.Result{Findings: sortSampleFindings()})
+	m.width, m.height = 120, 40
+	m.rebuildRows()
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m = updated.(tuiModel)
+	if m.mode != tuiDetail {
+		t.Fatalf("mode after d = %v, want detail", m.mode)
+	}
+	if m.sortKey != "" {
+		t.Fatalf("d should not set a sort key, got %q", m.sortKey)
+	}
+}
+
+func TestSortActiveColumnUnderlined(t *testing.T) {
+	// The header marks the active sort column; with none set, no column is
+	// the sort key, and once set the key matches the column title.
+	m := newTUIModel(&report.Result{Findings: sortSampleFindings()})
+	m.width, m.height = 120, 40
+	if sortTitleKey("SEVERITY") != "severity" || sortTitleKey("AFFECTED") != "affected" {
+		t.Fatal("sortTitleKey mapping is wrong")
+	}
+	if m.sortKey != "" {
+		t.Fatalf("default sort key = %q, want empty", m.sortKey)
+	}
+	m.setSort("score")
+	if sortTitleKey("SCORE") != m.sortKey {
+		t.Fatalf("after sorting by score, SCORE column key %q != sort key %q", sortTitleKey("SCORE"), m.sortKey)
+	}
+}

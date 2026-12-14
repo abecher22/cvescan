@@ -130,6 +130,9 @@ type tuiModel struct {
 	rows     []report.Finding // findings matching the current filter
 	nav      listWindow       // cursor and scroll over rows
 
+	sortKey  string // active sort column; "" keeps the report's own order
+	sortDesc bool
+
 	filterText string
 	filtering  bool
 	filter     textinput.Model
