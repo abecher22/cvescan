@@ -22,6 +22,17 @@ type App struct {
 	Version string
 	Path    string
 	Source  string
+	// PackageVersion is the version exactly as the package manager records
+	// it — epoch and distro revision included. Distro security data (OSV)
+	// is written against this form, while Version is the upstream form NVD
+	// CPE ranges are written against. Empty for sources that are not distro
+	// packages.
+	PackageVersion string
+	// SourceName is the source package a binary package was built from,
+	// which is what the distro's security data is keyed on (e.g. "curl" for
+	// the binary "libcurl4"). Empty when unknown or for sources that are not
+	// distro packages; the binary Name is used in its place.
+	SourceName string
 }
 
 // managedSource reports whether source names a package or formula manager

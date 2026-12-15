@@ -489,3 +489,128 @@ func TestPoolSizeAdaptsToRateLimit(t *testing.T) {
 		t.Errorf("poolSize(over cap) = %d, want %d", got, maxScanWorkers)
 	}
 }
+
+func TestTargetOsvQuery(t *testing.T) {
+	// A language package queries through Ecosystem and Name/Version.
+	lang := Target{Name: "requests", Version: "2.28.0", Ecosystem: "PyPI"}
+	if eco, name, ver := lang.osvQuery(); eco != "PyPI" || name != "requests" || ver != "2.28.0" {
+		t.Errorf("language osvQuery = (%q, %q, %q), want (PyPI, requests, 2.28.0)", eco, name, ver)
+	}
+	// A distro package queries through DistroEcosystem, SourceName, and
+	// PackageVersion — the source package and packaged version the distro's
+	// own security data is keyed on.
+	distro := Target{Name: "libcurl4", Version: "8.5.0",
+		DistroEcosystem: "Ubuntu:24.04", SourceName: "curl",
+		PackageVersion: "8.5.0-2ubuntu10.4"}
+	if eco, name, ver := distro.osvQuery(); eco != "Ubuntu:24.04" || name != "curl" || ver != "8.5.0-2ubuntu10.4" {
+		t.Errorf("distro osvQuery = (%q, %q, %q), want (Ubuntu:24.04, curl, 8.5.0-2ubuntu10.4)", eco, name, ver)
+	}
+	// A distro package with no source name falls back to the binary name.
+	noSource := Target{Name: "openssl", Version: "3.0.13",
+		DistroEcosystem: "Debian:12", PackageVersion: "3.0.13-0ubuntu3.1"}
+	if _, name, _ := noSource.osvQuery(); name != "openssl" {
+		t.Errorf("distro osvQuery name = %q, want the binary name openssl", name)
+	}
+}
+
+func TestBuildTargetsRoutesDistroPackages(t *testing.T) {
+	old := detectDistro
+	detectDistro = func() string { return "Ubuntu:24.04" }
+	t.Cleanup(func() { detectDistro = old })
+
+	apps := []inventory.App{
+		{Name: "libcurl4", Version: "8.5.0", Source: "dpkg",
+			PackageVersion: "8.5.0-2ubuntu10.4", SourceName: "curl"},
+		{Name: "requests", Version: "2.28.0", Source: "pip"},
+	}
+	targets, _ := buildTargets(context.Background(), apps, "24.04", Options{NoOS: true}, func(Event) {})
+	byName := make(map[string]Target, len(targets))
+	for _, tg := range targets {
+		byName[tg.Name] = tg
+	}
+
+	curl := byName["libcurl4"]
+	if curl.DistroEcosystem != "Ubuntu:24.04" {
+		t.Errorf("libcurl4 DistroEcosystem = %q, want Ubuntu:24.04", curl.DistroEcosystem)
+	}
+	if curl.SourceName != "curl" || curl.PackageVersion != "8.5.0-2ubuntu10.4" {
+		t.Errorf("libcurl4 distro fields = source %q version %q, want curl / 8.5.0-2ubuntu10.4",
+			curl.SourceName, curl.PackageVersion)
+	}
+	if byName["requests"].DistroEcosystem != "" {
+		t.Error("a language package must not take the distro path")
+	}
+}
+
+func TestBuildTargetsKeepsNvdPathForUnsupportedDistro(t *testing.T) {
+	// A distribution OSV does not cover keeps its packages on the NVD path.
+	old := detectDistro
+	detectDistro = func() string { return "" }
+	t.Cleanup(func() { detectDistro = old })
+
+	apps := []inventory.App{
+		{Name: "openssl", Version: "3.0.13", Source: "dpkg",
+			PackageVersion: "3.0.13-0ubuntu3.1", SourceName: "openssl"},
+	}
+	targets, _ := buildTargets(context.Background(), apps, "", Options{NoOS: true}, func(Event) {})
+	if len(targets) != 1 {
+		t.Fatalf("targets = %+v, want 1", targets)
+	}
+	if targets[0].DistroEcosystem != "" {
+		t.Errorf("an unsupported distro's package must keep the NVD path, got DistroEcosystem %q",
+			targets[0].DistroEcosystem)
+	}
+}
+
+func TestExecuteRoutesDistroPackagesToOSV(t *testing.T) {
+	old := detectDistro
+	detectDistro = func() string { return "Debian:12" }
+	t.Cleanup(func() { detectDistro = old })
+
+	// Exploit intelligence is stubbed so the test makes no network calls.
+	oldIntel := intelLookup
+	intelLookup = func(context.Context, bool, time.Duration, []string) intel.Lookup {
+		return intel.Lookup{ByCVE: map[string]intel.Enrichment{}}
+	}
+	t.Cleanup(func() { intelLookup = oldIntel })
+
+	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, _ Target, _ bool) (outcome, error) {
+		t.Error("a distro package must not take the NVD path")
+		return outcome{}, nil
+	})
+
+	var queried []string
+	stubOSVQueries(t, func(_ context.Context, _ *osv.Client, ecosystem, name, version string) ([]osv.Vuln, error) {
+		queried = append(queried, ecosystem+":"+name+"@"+version)
+		return []osv.Vuln{{ID: "DEBIAN-CVE-2024-1", Aliases: []string{"CVE-2024-1"},
+			Severity: []osv.Severity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}}}}, nil
+	})
+
+	apps := []inventory.App{
+		{Name: "libcurl4", Version: "8.5.0", Source: "dpkg",
+			PackageVersion: "8.5.0-2ubuntu10.4", SourceName: "curl"},
+	}
+	result, err := Execute(context.Background(), Options{
+		Inventory:    &inventory.Bundle{Apps: apps},
+		NoOS:         true,
+		NoExtensions: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The distro package was queried by source name and packaged version
+	// against the distro ecosystem — not by binary name and upstream version.
+	if len(queried) != 1 || queried[0] != "Debian:12:curl@8.5.0-2ubuntu10.4" {
+		t.Fatalf("queried = %v, want the distro package by source/packaged version", queried)
+	}
+	if len(result.Findings) != 1 {
+		t.Fatalf("findings = %+v, want 1", result.Findings)
+	}
+	f := result.Findings[0]
+	if f.App != "libcurl4" {
+		t.Errorf("finding App = %q, want the binary name libcurl4", f.App)
+	}
+	if f.AppVersion != "8.5.0-2ubuntu10.4" {
+		t.Errorf("finding AppVersion = %q, want the packaged version", f.AppVersion)
+	}
+}

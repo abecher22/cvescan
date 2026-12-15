@@ -1,0 +1,75 @@
+// Package distro maps a Linux distribution to the OSV.dev ecosystem its
+// security data is published under. Distro packages are scanned against the
+// distro's own vulnerability data — which records backported fixes — instead
+// of upstream NVD CPE matching, which cannot see them and so reports a
+// backported package as still vulnerable.
+//
+// The mapping is deliberately conservative: a distribution is listed only
+// when OSV publishes its security data under a known ecosystem and the
+// installed package's version is the form that data is written against.
+// Anything else reports no ecosystem, and the caller falls back to NVD.
+package distro
+
+import (
+	"os"
+	"strings"
+)
+
+// osReleasePath is the file cvescan reads the distribution identity from. It
+// is a var so tests can point it at a fixture.
+var osReleasePath = "/etc/os-release"
+
+// Ecosystem returns the OSV.dev ecosystem the distribution described by the
+// /etc/os-release content is published under, and whether cvescan scans that
+// distribution's packages against the distro's own security data. ok is
+// false for a distribution OSV does not cover, or an os-release without a
+// usable release identity: the caller falls back to NVD CPE matching.
+func Ecosystem(osRelease string) (string, bool) {
+	vals := parse(osRelease)
+	release := strings.TrimSpace(vals["VERSION_ID"])
+	if release == "" {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(vals["ID"])) {
+	case "debian":
+		// Debian's VERSION_ID is already the release number ("12").
+		return "Debian:" + majorVersion(release), true
+	case "ubuntu":
+		// Ubuntu's VERSION_ID is the release ("24.04"). OSV files LTS and
+		// non-LTS records under ecosystems that resolve from this base form.
+		return "Ubuntu:" + release, true
+	}
+	return "", false
+}
+
+// Detect reads /etc/os-release and reports the distribution's OSV ecosystem.
+// A missing or unreadable file — a non-Linux host — reports no ecosystem.
+func Detect() (string, bool) {
+	data, err := os.ReadFile(osReleasePath)
+	if err != nil {
+		return "", false
+	}
+	return Ecosystem(string(data))
+}
+
+// parse extracts the key=value fields of an /etc/os-release file. Values may
+// be double- or single-quoted; the quotes are stripped.
+func parse(content string) map[string]string {
+	vals := make(map[string]string)
+	for _, line := range strings.Split(content, "\n") {
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		vals[strings.TrimSpace(key)] = strings.Trim(strings.TrimSpace(val), `"'`)
+	}
+	return vals
+}
+
+// majorVersion returns the leading component of a dotted release ("9.4" → "9").
+func majorVersion(release string) string {
+	if i := strings.IndexByte(release, '.'); i >= 0 {
+		return release[:i]
+	}
+	return release
+}

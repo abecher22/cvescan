@@ -82,10 +82,12 @@ func ListApplications(ctx context.Context) ([]App, error) {
 
 // listApplicationsDpkg returns every installed package of the dpkg database
 // as application inventory entries, sorted by name. The path is empty: the
-// package database records no per-package install location.
+// package database records no per-package install location. The query also
+// asks for the source package and the full packaged version, which the distro
+// security data (OSV) is keyed on.
 func listApplicationsDpkg(ctx context.Context) ([]App, error) {
 	cmd := exec.CommandContext(ctx, "dpkg-query", "-W",
-		"-f=${binary:Package}\t${Version}\t${db:Status-Status}\n")
+		"-f=${binary:Package}\t${source:Package}\t${Version}\t${db:Status-Status}\n")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -103,26 +105,32 @@ func listApplicationsDpkg(ctx context.Context) ([]App, error) {
 }
 
 // parseDpkgQuery parses the output of
-// "dpkg-query -W -f='${binary:Package}\t${Version}\t${db:Status-Status}\n'",
+// "dpkg-query -W -f='${binary:Package}\t${source:Package}\t${Version}\t${db:Status-Status}\n'",
 // keeping only installed packages: the database also holds entries whose
-// software was removed (config-files) or never fully installed.
+// software was removed (config-files) or never fully installed. Version is
+// reduced to the upstream form NVD CPE ranges are written against; the full
+// packaged version and the source package ride along for the distro security
+// data.
 func parseDpkgQuery(out string) []App {
 	var apps []App
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Split(line, "\t")
-		if len(fields) < 3 {
+		if len(fields) < 4 {
 			continue
 		}
 		name := strings.TrimSpace(fields[0])
-		ver := strings.TrimSpace(fields[1])
-		status := strings.TrimSpace(fields[2])
+		source := strings.TrimSpace(fields[1])
+		ver := strings.TrimSpace(fields[2])
+		status := strings.TrimSpace(fields[3])
 		if name == "" || status != "installed" {
 			continue
 		}
 		apps = append(apps, App{
-			Name:    name,
-			Version: version.Normalize(dpkgUpstreamVersion(ver)),
-			Source:  "dpkg",
+			Name:           name,
+			Version:        version.Normalize(dpkgUpstreamVersion(ver)),
+			Source:         "dpkg",
+			PackageVersion: ver,
+			SourceName:     source,
 		})
 	}
 	return apps

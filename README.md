@@ -79,6 +79,11 @@ vulnerability database that records advisories per package ecosystem — which
 matches the installed version server-side in one request per package; see
 [Language packages](#language-packages).
 
+On Debian and Ubuntu, distro packages take a third route: they are checked
+against the distribution's own security data — published to OSV.dev and
+recording backported fixes — rather than NVD's upstream version matching;
+see [Linux support](#linux-support).
+
 A scan reports what it could not check, too: targets whose lookups failed
 are listed in the result's `errors` array — and, in SARIF, as run-level
 notifications — so a consumer can tell "never checked" from
@@ -563,7 +568,9 @@ It is the same best-effort, no-root approach as everywhere else:
   (`3.0.13-0ubuntu3.1` is reported as `3.0.13`); rpm's version field is
   already upstream. The same reduction Homebrew formulae get, and snaps
   shed their numeric packaging revision (`138.0.4-1` is reported as
-  `138.0.4`).
+  `138.0.4`). Debian and Ubuntu packages are the exception on the scan
+  side: they are matched against the distribution's security data on their
+  full packaged version, below.
 - Every installed package is a scan target — on Linux the package database
   *is* the inventory. Narrow a run with `--apps`.
 - The OS version comes from `/etc/os-release` (`Ubuntu 24.04.3 LTS`).
@@ -575,6 +582,16 @@ It is the same best-effort, no-root approach as everywhere else:
 - The TUI's helpers work on Linux too: reference links open with
   `xdg-open`, and yanking a CVE copies it with `wl-copy`, `xclip`, or
   `xsel` — whichever the session provides.
+
+On **Debian and Ubuntu**, the packages of the dpkg database are checked
+against the distribution's own security data rather than NVD's upstream
+version matching. That data — published to OSV.dev under the `Debian:12`
+and `Ubuntu:24.04` ecosystems — is what records a backported fix: it is
+keyed on the source package and the full packaged version, so a package the
+distribution has already patched is not reported as still vulnerable, and a
+finding's affected range is the distribution's own. NVD keeps the
+distributions OSV does not cover (Fedora, RHEL, openSUSE, Arch) and the
+kernel target.
 
 ## TUI
 
@@ -672,6 +689,10 @@ when its package entry names the installed package **and** its version
 ranges cover the installed version — the matching happens server-side, in
 the same request.
 
+Distro packages on Debian and Ubuntu are matched the same way, against the
+distribution's own security data — keyed on the source package and the full
+packaged version, so a backported fix clears the package.
+
 ## Limitations
 
 - **CPE coverage**: not every Mac app has a CPE in the NVD dictionary (many
@@ -690,7 +711,15 @@ the same request.
 - **Distro-backported kernel fixes** are invisible to upstream version
   matching: NVD writes kernel CVEs against upstream versions, so a distro
   kernel carrying backported fixes for an older branch can still be
-  reported as affected by those CVEs.
+  reported as affected by those CVEs. Debian and Ubuntu *packages* are not
+  subject to this — they are matched against the distribution's own security
+  data, which records backported fixes — but the kernel target still uses
+  NVD's upstream matching.
+- **Distro security data coverage**: on Debian and Ubuntu, packages are
+  matched against the distribution's own security data (published to
+  OSV.dev). A package the distribution does not track — one from a PPA, the
+  `universe` repository, or built locally — has no entry there and is
+  reported clean even if an upstream CVE affects it.
 - **First-run scan time** is dominated by NVD rate limits; see the API key
   note above. Language packages are not part of this: they are checked
   against OSV.dev, which needs no key and answers in one request per

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/distro"
 	"github.com/abecher22/cvescan/internal/extensions"
 	"github.com/abecher22/cvescan/internal/identity"
 	"github.com/abecher22/cvescan/internal/intel"
@@ -83,6 +84,21 @@ type Target struct {
 	Part    string
 	Vendor  string
 	Product string
+
+	// DistroEcosystem is the OSV.dev ecosystem the target's distribution
+	// publishes its security data under ("Ubuntu:24.04", "Debian:12"). When
+	// set, the target is a distro package scanned against the distro's own
+	// vulnerability data — which records backported fixes — instead of the
+	// NVD CPE dictionary. It is set only for distro packages on a
+	// distribution OSV covers; those keep an empty Ecosystem and the NVD
+	// path is skipped for them.
+	DistroEcosystem string
+	// SourceName is the source package the OSV distro record is keyed on
+	// (e.g. "curl" for the binary "libcurl4"). Empty falls back to Name.
+	SourceName string
+	// PackageVersion is the version the distro security data is written
+	// against (epoch and distro revision included).
+	PackageVersion string
 }
 
 type outcome struct {
@@ -183,12 +199,13 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		}
 	}
 
-	// Language packages are checked against OSV.dev — the ecosystem data
-	// source — instead of the NVD CPE dictionary, which has almost no CPEs
-	// for them. Everything else keeps the NVD path.
+	// Language packages and distro packages are checked against OSV.dev —
+	// the ecosystem and distro data source — instead of the NVD CPE
+	// dictionary, which has almost no CPEs for language packages and cannot
+	// see a distro's backported fixes. Everything else keeps the NVD path.
 	var nvdTargets, osvTargets []Target
 	for _, t := range targets {
-		if t.Ecosystem != "" {
+		if t.Ecosystem != "" || t.DistroEcosystem != "" {
 			osvTargets = append(osvTargets, t)
 		} else {
 			nvdTargets = append(nvdTargets, t)
@@ -219,9 +236,9 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 
 	if len(osvTargets) > 0 {
 		emit(Event{Kind: EvPhase,
-			Text: fmt.Sprintf("Checking %d language package(s) against OSV.dev…", len(osvTargets))})
+			Text: fmt.Sprintf("Checking %d package(s) against OSV.dev…", len(osvTargets))})
 		if opts.Verbose {
-			emit(Event{Kind: EvNote, Text: "note: language packages are checked against OSV.dev, not the NVD CPE dictionary"})
+			emit(Event{Kind: EvNote, Text: "note: language and distro packages are checked against OSV.dev, not the NVD CPE dictionary"})
 		}
 		runOSVPass(ctx, osvTargets, osv.NewClient(opts.Refresh, opts.Timeout), opts, result, emit)
 	}
@@ -545,6 +562,18 @@ func enumerationHint() string {
 	return "Enumerating installed applications…"
 }
 
+// detectDistro reports the OSV.dev ecosystem the host's distribution
+// publishes its security data under, or "" when the host is not Linux or the
+// distribution is one OSV does not cover — distro packages keep the NVD path
+// in that case. It is a var so tests can stub it.
+var detectDistro = func() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	eco, _ := distro.Detect()
+	return eco
+}
+
 func buildTargets(ctx context.Context, apps []inventory.App, osVersion string, opts Options, emit func(Event)) ([]Target, int) {
 	var targets []Target
 	if !opts.NoOS {
@@ -599,6 +628,12 @@ func buildTargets(ctx context.Context, apps []inventory.App, osVersion string, o
 		scanned = kept
 	}
 
+	// Distro packages are scanned against the distro's own security data
+	// (OSV) when the distribution is one OSV covers; the ecosystem is a
+	// property of the system, so detect it once. Every other distribution —
+	// and every non-Linux host — reports no ecosystem and keeps the NVD path.
+	distroEco := detectDistro()
+
 	for _, a := range scanned {
 		appleApp := a.Source == "apple" || strings.HasPrefix(a.Path, "/System/")
 		target := Target{
@@ -614,6 +649,14 @@ func buildTargets(ctx context.Context, apps []inventory.App, osVersion string, o
 			if name, _, ok := strings.Cut(a.Name, "@"); ok {
 				target.QueryName = name
 			}
+		}
+		// A distro package on a distribution OSV covers is scanned against
+		// the distro's own security data instead of the NVD CPE dictionary,
+		// which cannot see a distro's backported fixes.
+		if a.Source == "dpkg" && distroEco != "" {
+			target.DistroEcosystem = distroEco
+			target.SourceName = a.SourceName
+			target.PackageVersion = a.PackageVersion
 		}
 		targets = append(targets, target)
 	}
@@ -726,15 +769,34 @@ var osvQueryFn = func(ctx context.Context, client *osv.Client, ecosystem, name, 
 	return client.Query(ctx, ecosystem, name, version)
 }
 
-// osvTarget checks one language package against OSV.dev. OSV matches the
-// installed version server-side, so every advisory it returns affects the
-// installed version; a package with no known version cannot be checked and
-// is reported skipped.
+// osvQuery returns the OSV lookup parameters for the target: the ecosystem
+// to query, the package name the OSV record is keyed on, and the version the
+// OSV data is written against. Language packages query through Ecosystem and
+// Name/Version; distro packages through DistroEcosystem, SourceName, and
+// PackageVersion — the source package and packaged version the distro's own
+// security data is keyed on, which an upstream version cannot express.
+func (t Target) osvQuery() (ecosystem, name, version string) {
+	ecosystem, name, version = t.Ecosystem, t.Name, t.Version
+	if t.DistroEcosystem != "" {
+		ecosystem = t.DistroEcosystem
+		if name = t.SourceName; name == "" {
+			name = t.Name
+		}
+		version = t.PackageVersion
+	}
+	return ecosystem, name, version
+}
+
+// osvTarget checks one language or distro package against OSV.dev. OSV
+// matches the installed version server-side, so every advisory it returns
+// affects the installed version; a package with no known version cannot be
+// checked and is reported skipped.
 func osvTarget(ctx context.Context, client *osv.Client, t Target) (outcome, error) {
-	if strings.TrimSpace(t.Version) == "" {
+	ecosystem, name, version := t.osvQuery()
+	if strings.TrimSpace(version) == "" {
 		return outcome{skipped: true}, nil
 	}
-	vulns, err := osvQueryFn(ctx, client, t.Ecosystem, t.Name, t.Version)
+	vulns, err := osvQueryFn(ctx, client, ecosystem, name, version)
 	if err != nil {
 		return outcome{}, err
 	}
@@ -769,13 +831,14 @@ func osvFindings(t Target, vulns []osv.Vuln) []report.Finding {
 // osvFinding converts one OSV advisory into a finding against the target.
 func osvFinding(t Target, v osv.Vuln) report.Finding {
 	info := v.ScoreInfo()
+	ecosystem, name, version := t.osvQuery()
 	f := report.Finding{
 		App:           t.Name,
-		AppVersion:    t.Version,
+		AppVersion:    version,
 		CVEID:         v.CVEAlias(),
 		Severity:      info.Severity,
 		Score:         info.Score,
-		AffectedRange: v.AffectedRange(t.Ecosystem, t.Name),
+		AffectedRange: v.AffectedRange(ecosystem, name),
 		Description:   v.Description(),
 		CVSSVector:    info.Vector,
 		CVSSVersion:   info.Version,

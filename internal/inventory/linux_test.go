@@ -11,23 +11,30 @@ import (
 )
 
 func TestParseDpkgQuery(t *testing.T) {
-	out := "openssl\t3.0.13-0ubuntu3.1\tinstalled\n" +
-		"removed-pkg\t1.0-2\tconfig-files\n" +
-		"never-installed\t2.0-1\tnot-installed\n" +
+	out := "openssl\topenssl\t3.0.13-0ubuntu3.1\tinstalled\n" +
+		"libcurl4\tcurl\t8.5.0-2ubuntu10.4\tinstalled\n" +
+		"removed-pkg\tremoved-pkg\t1.0-2\tconfig-files\n" +
+		"never-installed\tnever-installed\t2.0-1\tnot-installed\n" +
 		"\n" +
-		"curl\t8.5.0-2ubuntu10.4\tinstalled\n" +
 		"malformed line without tabs\n"
 	apps := parseDpkgQuery(out)
 	if len(apps) != 2 {
 		t.Fatalf("got %d apps, want 2 (only installed): %+v", len(apps), apps)
 	}
 	// The packaged version is reduced to the upstream form NVD CPE ranges
-	// are written against.
+	// are written against; the full packaged version and the source package
+	// ride along for the distro security data.
 	if apps[0].Name != "openssl" || apps[0].Version != "3.0.13" || apps[0].Source != "dpkg" {
 		t.Fatalf("openssl = %+v, want openssl 3.0.13 (dpkg)", apps[0])
 	}
-	if apps[1].Name != "curl" || apps[1].Version != "8.5.0" {
-		t.Fatalf("curl = %+v, want curl 8.5.0", apps[1])
+	if apps[0].PackageVersion != "3.0.13-0ubuntu3.1" || apps[0].SourceName != "openssl" {
+		t.Fatalf("openssl packaged/source = %+v, want 3.0.13-0ubuntu3.1 / openssl", apps[0])
+	}
+	if apps[1].Name != "libcurl4" || apps[1].Version != "8.5.0" {
+		t.Fatalf("libcurl4 = %+v, want libcurl4 8.5.0", apps[1])
+	}
+	if apps[1].PackageVersion != "8.5.0-2ubuntu10.4" || apps[1].SourceName != "curl" {
+		t.Fatalf("libcurl4 packaged/source = %+v, want 8.5.0-2ubuntu10.4 / curl", apps[1])
 	}
 	// The package database records no install location.
 	if apps[0].Path != "" {
@@ -93,9 +100,9 @@ func writeFakeBin(t *testing.T, dir, name, output string) {
 
 func TestListApplicationsDpkg(t *testing.T) {
 	dir := t.TempDir()
-	writeFakeBin(t, dir, "dpkg-query", "openssl\t3.0.13-0ubuntu3.1\tinstalled\n"+
-		"removed-pkg\t1.0-2\tconfig-files\n"+
-		"wget\t1.25.0-1\tnot-installed\n")
+	writeFakeBin(t, dir, "dpkg-query", "openssl\topenssl\t3.0.13-0ubuntu3.1\tinstalled\n"+
+		"removed-pkg\tremoved-pkg\t1.0-2\tconfig-files\n"+
+		"wget\twget\t1.25.0-1\tnot-installed\n")
 	t.Setenv("PATH", dir)
 
 	apps, err := listApplicationsDpkg(context.Background())
@@ -107,6 +114,9 @@ func TestListApplicationsDpkg(t *testing.T) {
 	}
 	if apps[0].Name != "openssl" || apps[0].Version != "3.0.13" || apps[0].Source != "dpkg" {
 		t.Fatalf("unexpected app: %+v", apps[0])
+	}
+	if apps[0].PackageVersion != "3.0.13-0ubuntu3.1" || apps[0].SourceName != "openssl" {
+		t.Fatalf("unexpected packaged/source: %+v", apps[0])
 	}
 }
 
@@ -204,7 +214,7 @@ func TestListApplicationsLinuxPicksPackageManager(t *testing.T) {
 	// With both installed, dpkg wins; the rpm stand-in would report a
 	// different version.
 	dir := t.TempDir()
-	writeFakeBin(t, dir, "dpkg-query", "openssl\t3.0.13-0ubuntu3.1\tinstalled\n")
+	writeFakeBin(t, dir, "dpkg-query", "openssl\topenssl\t3.0.13-0ubuntu3.1\tinstalled\n")
 	writeFakeBin(t, dir, "rpm", "openssl\t3.2.2\n")
 	t.Setenv("PATH", dir)
 
@@ -408,7 +418,7 @@ func TestListApplicationsLinuxAddsSandboxedApps(t *testing.T) {
 	// snap and flatpak installs join the distro packages rather than
 	// replacing them; the combined list is sorted by name.
 	dir := t.TempDir()
-	writeFakeBin(t, dir, "dpkg-query", "openssl\t3.0.13-0ubuntu3.1\tinstalled\n")
+	writeFakeBin(t, dir, "dpkg-query", "openssl\topenssl\t3.0.13-0ubuntu3.1\tinstalled\n")
 	writeFakeBin(t, dir, "snap", "Name Version Rev Tracking Publisher Notes\n"+
 		"spotify 1.2.26-5 100 latest/stable spotify✓ -\n")
 	writeFakeBin(t, dir, "flatpak", "Name Version\nFirefox 133.0\n")
