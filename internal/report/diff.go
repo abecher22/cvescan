@@ -31,6 +31,12 @@ type Diff struct {
 	// Changed holds the findings both scans report but whose severity or
 	// score moved.
 	Changed []DiffChange `json:"changed,omitempty"`
+	// KevExploited holds the findings both scans report whose CISA KEV
+	// membership moved from not-exploited to exploited in the wild between
+	// the two scans: the CVE was added to the catalog. KevCleared holds the
+	// reverse — a CVE the catalog no longer lists — which is rare.
+	KevExploited []Finding `json:"kevExploited,omitempty"`
+	KevCleared   []Finding `json:"kevCleared,omitempty"`
 }
 
 // DiffChange is one finding present in both scans whose severity or score
@@ -63,10 +69,11 @@ func Compare(previous, current *Result) *Diff {
 	}
 	for key, o := range old {
 		c, ok := cur[key]
-		switch {
-		case !ok:
+		if !ok {
 			d.Resolved = append(d.Resolved, o)
-		case o.Severity != c.Severity || o.Score != c.Score:
+			continue
+		}
+		if o.Severity != c.Severity || o.Score != c.Score {
 			d.Changed = append(d.Changed, DiffChange{
 				App:         c.App,
 				AppVersion:  c.AppVersion,
@@ -77,9 +84,19 @@ func Compare(previous, current *Result) *Diff {
 				NewScore:    c.Score,
 			})
 		}
+		// KEV membership moved between the two scans: the CVE was added to
+		// (or dropped from) the CISA catalog. A finding can land here and in
+		// Changed when its severity moved too — they are different facets.
+		if !o.InKEV && c.InKEV {
+			d.KevExploited = append(d.KevExploited, c)
+		} else if o.InKEV && !c.InKEV {
+			d.KevCleared = append(d.KevCleared, c)
+		}
 	}
 	SortFindings(d.New)
 	SortFindings(d.Resolved)
+	SortFindings(d.KevExploited)
+	SortFindings(d.KevCleared)
 	sort.Slice(d.Changed, func(i, j int) bool {
 		a, b := d.Changed[i], d.Changed[j]
 		if ai, bi := strings.ToLower(a.App), strings.ToLower(b.App); ai != bi {
@@ -126,12 +143,15 @@ func writeDiff(w io.Writer, d *Diff) {
 	}
 	fmt.Fprintf(w, "\n%s:\n", header)
 
-	total := len(d.New) + len(d.Resolved) + len(d.Changed)
+	total := len(d.New) + len(d.Resolved) + len(d.Changed) + len(d.KevExploited) + len(d.KevCleared)
 	if total == 0 {
 		fmt.Fprintln(w, "  no changes — the previous scan reported the same findings")
 		return
 	}
 
+	// KEV movement leads: a CVE added to the CISA catalog is the signal that
+	// matters most, and it is a change to a finding both scans already had.
+	writeDiffKev(w, d)
 	writeDiffFindings(w, "NEW", d.New)
 	writeDiffFindings(w, "RESOLVED", d.Resolved)
 	for i, c := range d.Changed {
@@ -142,8 +162,39 @@ func writeDiff(w io.Writer, d *Diff) {
 		fmt.Fprintf(w, "  %-8s %-16s %s %s  %s → %s\n",
 			"CHANGED", c.CVEID, c.App, c.AppVersion, c.OldSeverity, c.NewSeverity)
 	}
-	fmt.Fprintf(w, "\n%d new, %d resolved, %d changed\n",
-		len(d.New), len(d.Resolved), len(d.Changed))
+	fmt.Fprintf(w, "\n%d new, %d resolved, %d changed, %d newly exploited, %d cleared from KEV\n",
+		len(d.New), len(d.Resolved), len(d.Changed), len(d.KevExploited), len(d.KevCleared))
+}
+
+// writeDiffKev renders the KEV-movement section: findings whose CISA KEV
+// membership moved between the two scans. It is a no-op when nothing moved.
+func writeDiffKev(w io.Writer, d *Diff) {
+	if len(d.KevExploited) > 0 {
+		fmt.Fprintln(w, "\nNewly exploited in the wild (CISA KEV):")
+		writeKevFindings(w, "KEV+", d.KevExploited)
+	}
+	if len(d.KevCleared) > 0 {
+		fmt.Fprintln(w, "\nNo longer in the CISA KEV catalog:")
+		writeKevFindings(w, "KEV-", d.KevCleared)
+	}
+}
+
+// writeKevFindings lists up to diffListCap KEV-moved findings. The exploited
+// ones carry the catalog's remediation due date when it has one.
+func writeKevFindings(w io.Writer, label string, findings []Finding) {
+	for i, f := range findings {
+		if i == diffListCap {
+			fmt.Fprintf(w, "  … %d more\n", len(findings)-diffListCap)
+			break
+		}
+		if f.KEVDueDate != "" {
+			fmt.Fprintf(w, "  %-6s %-16s %s %s  — remediate by %s\n",
+				label, f.CVEID, f.App, f.AppVersion, f.KEVDueDate)
+		} else {
+			fmt.Fprintf(w, "  %-6s %-16s %s %s\n",
+				label, f.CVEID, f.App, f.AppVersion)
+		}
+	}
 }
 
 // writeDiffFindings lists up to diffListCap findings of one kind, then a

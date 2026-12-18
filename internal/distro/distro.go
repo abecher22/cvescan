@@ -19,6 +19,36 @@ import (
 // is a var so tests can point it at a fixture.
 var osReleasePath = "/etc/os-release"
 
+// debianCovered and ubuntuCovered list the releases OSV actually publishes
+// security data for, verified by querying the OSV API: Debian majors 7
+// through 14, and the Ubuntu releases the API returns data for. Debian 6 and
+// earlier and Ubuntu's interim and EOL releases are absent because the API
+// answers queries for them with zero vulnerabilities rather than an error —
+// without this gate a scan of an unsupported release would silently report
+// clean instead of falling back to NVD.
+var debianCovered = map[string]bool{
+	"7":  true,
+	"8":  true,
+	"9":  true,
+	"10": true,
+	"11": true,
+	"12": true,
+	"13": true,
+	"14": true,
+}
+
+var ubuntuCovered = map[string]bool{
+	"14.04": true,
+	"16.04": true,
+	"18.04": true,
+	"20.04": true,
+	"22.04": true,
+	"24.04": true,
+	"25.10": true,
+	"26.04": true,
+	"26.10": true,
+}
+
 // Ecosystem returns the OSV.dev ecosystem the distribution described by the
 // /etc/os-release content is published under, and whether cvescan scans that
 // distribution's packages against the distro's own security data. ok is
@@ -32,12 +62,18 @@ func Ecosystem(osRelease string) (string, bool) {
 	}
 	switch strings.ToLower(strings.TrimSpace(vals["ID"])) {
 	case "debian":
-		// Debian's VERSION_ID is already the release number ("12").
-		return "Debian:" + majorVersion(release), true
+		// Debian's VERSION_ID is already the release number ("12"). Only
+		// majors OSV covers get an ecosystem; anything else falls back to NVD.
+		if major := majorVersion(release); debianCovered[major] {
+			return "Debian:" + major, true
+		}
 	case "ubuntu":
 		// Ubuntu's VERSION_ID is the release ("24.04"). OSV files LTS and
-		// non-LTS records under ecosystems that resolve from this base form.
-		return "Ubuntu:" + release, true
+		// non-LTS records under ecosystems that resolve from this base form,
+		// but only for the releases it covers; anything else falls back to NVD.
+		if ubuntuCovered[release] {
+			return "Ubuntu:" + release, true
+		}
 	}
 	return "", false
 }

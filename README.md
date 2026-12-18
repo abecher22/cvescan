@@ -589,7 +589,11 @@ version matching. That data — published to OSV.dev under the `Debian:12`
 and `Ubuntu:24.04` ecosystems — is what records a backported fix: it is
 keyed on the source package and the full packaged version, so a package the
 distribution has already patched is not reported as still vulnerable, and a
-finding's affected range is the distribution's own. NVD keeps the
+finding's affected range is the distribution's own. Only releases OSV
+actually covers are routed this way — Debian 7 through 14 and the
+long-term-support and current Ubuntu releases; an older or interim release
+whose security data is not published there falls back to NVD, which
+answers for it rather than silently reporting the host clean. NVD keeps the
 distributions OSV does not cover (Fedora, RHEL, openSUSE, Arch) and the
 kernel target.
 
@@ -719,7 +723,10 @@ packaged version, so a backported fix clears the package.
   matched against the distribution's own security data (published to
   OSV.dev). A package the distribution does not track — one from a PPA, the
   `universe` repository, or built locally — has no entry there and is
-  reported clean even if an upstream CVE affects it.
+  reported clean even if an upstream CVE affects it. Releases OSV does not
+  index (older Debian, interim Ubuntu releases) are not routed through this
+  data at all: cvescan falls back to NVD for them, since an OSV query for
+  an uncovered ecosystem answers with zero results rather than an error.
 - **First-run scan time** is dominated by NVD rate limits; see the API key
   note above. Language packages are not part of this: they are checked
   against OSV.dev, which needs no key and answers in one request per

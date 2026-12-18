@@ -39,6 +39,21 @@ func TestEcosystem(t *testing.T) {
 			want:    "Debian:12",
 			wantOK:  true,
 		},
+		// Releases OSV does not cover fall back to NVD rather than
+		// silently reporting clean: the API answers queries for them
+		// with zero results, not an error.
+		{
+			name:    "debian squeeze predates OSV coverage",
+			content: "ID=debian\nVERSION_ID=\"6\"\n",
+			want:    "",
+			wantOK:  false,
+		},
+		{
+			name:    "ubuntu interim release is not covered",
+			content: "ID=ubuntu\nVERSION_ID=\"25.04\"\n",
+			want:    "",
+			wantOK:  false,
+		},
 		// Distributions OSV does not cover fall back to NVD.
 		{
 			name:    "alpine is not mapped",

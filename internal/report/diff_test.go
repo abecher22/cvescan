@@ -106,6 +106,33 @@ func TestCompareNoChanges(t *testing.T) {
 	}
 }
 
+func TestCompareKevMovement(t *testing.T) {
+	// A finding whose KEV membership moved between the two scans lands in
+	// KevExploited (added to the catalog) or KevCleared (dropped from it);
+	// one whose membership did not move lands in neither.
+	previous := &Result{Findings: []Finding{
+		{CVEID: "CVE-ADDED", App: "Safari", InKEV: false},
+		{CVEID: "CVE-DROPPED", App: "Docker", InKEV: true},
+		{CVEID: "CVE-PLAIN", App: "Firefox"},
+	}}
+	current := &Result{Findings: []Finding{
+		{CVEID: "CVE-ADDED", App: "Safari", InKEV: true, KEVDueDate: "2026-12-25"},
+		{CVEID: "CVE-DROPPED", App: "Docker", InKEV: false},
+		{CVEID: "CVE-PLAIN", App: "Firefox"},
+	}}
+
+	d := Compare(previous, current)
+	if len(d.KevExploited) != 1 || d.KevExploited[0].CVEID != "CVE-ADDED" {
+		t.Fatalf("kevExploited = %+v, want CVE-ADDED", d.KevExploited)
+	}
+	if len(d.KevCleared) != 1 || d.KevCleared[0].CVEID != "CVE-DROPPED" {
+		t.Fatalf("kevCleared = %+v, want CVE-DROPPED", d.KevCleared)
+	}
+	if len(d.New) != 0 || len(d.Resolved) != 0 || len(d.Changed) != 0 {
+		t.Fatalf("KEV movement should not register as new/resolved/changed: %+v", d)
+	}
+}
+
 func TestWriteDiffRendersSection(t *testing.T) {
 	scanTime := time.Date(2026, 5, 14, 10, 15, 11, 0, time.UTC)
 	d := &Diff{
@@ -144,6 +171,37 @@ func TestWriteDiffNoChangesMessage(t *testing.T) {
 	WriteTable(&buf, r, false)
 	if !strings.Contains(buf.String(), "no changes") {
 		t.Fatalf("table output missing the no-changes message:\n%s", buf.String())
+	}
+}
+
+func TestWriteDiffRendersKevSection(t *testing.T) {
+	// KEV movement alone still counts as a change, the exploited section
+	// names the catalog's remediation due date, and the summary line
+	// counts both directions of KEV movement.
+	d := &Diff{
+		PreviousFile: "prev.json",
+		KevExploited: []Finding{{CVEID: "CVE-KEV", App: "Safari", AppVersion: "26.1", KEVDueDate: "2026-12-25"}},
+		KevCleared:   []Finding{{CVEID: "CVE-DROPPED", App: "Docker", AppVersion: "4.24.0"}},
+	}
+	r := &Result{Diff: d}
+	r.Summarize()
+
+	var buf bytes.Buffer
+	WriteTable(&buf, r, false)
+	out := buf.String()
+	for _, want := range []string{
+		"Newly exploited in the wild (CISA KEV)",
+		"KEV+", "CVE-KEV", "Safari",
+		"remediate by 2026-12-25",
+		"KEV-", "CVE-DROPPED",
+		"1 newly exploited, 1 cleared from KEV",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "no changes") {
+		t.Fatalf("KEV movement should not report no changes:\n%s", out)
 	}
 }
 
