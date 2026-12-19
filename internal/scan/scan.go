@@ -232,16 +232,9 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		ExtensionsScanned: len(extTargets),
 	}
 
-	runTargetPool(ctx, nvdTargets, client, opts, result, emit)
-
-	if len(osvTargets) > 0 {
-		emit(Event{Kind: EvPhase,
-			Text: fmt.Sprintf("Checking %d package(s) against OSV.dev…", len(osvTargets))})
-		if opts.Verbose {
-			emit(Event{Kind: EvNote, Text: "note: language and distro packages are checked against OSV.dev, not the NVD CPE dictionary"})
-		}
-		runOSVPass(ctx, osvTargets, osv.NewClient(opts.Refresh, opts.Timeout), opts, result, emit)
-	}
+	// The two passes hit different APIs with independent rate limiters, so
+	// they run concurrently.
+	runPasses(ctx, nvdTargets, osvTargets, client, opts, result, emit)
 
 	// Exploit intelligence: KEV membership and EPSS scores ride along on
 	// the findings. Best-effort — a source that cannot be reached leaves
@@ -349,36 +342,73 @@ func poolSize(opts Options) int {
 	return defaultScanWorkers
 }
 
+// scanProgress is the shared progress state of a scan's worker pools. The
+// NVD and OSV pools run concurrently, so the mutex serializes their emit
+// calls and result updates across pools, and the counters give one combined
+// progress across them. noted records that the interrupted note has been
+// emitted, so the two pools do not both report it.
+type scanProgress struct {
+	mu       sync.Mutex // serializes emit calls and result updates
+	started  int        // targets picked up by workers
+	finished int        // targets that ran to an outcome
+	total    int        // targets across all pools
+	noted    bool       // the interrupted note has been emitted
+}
+
+// runPasses runs the NVD and OSV target pools concurrently. The two passes
+// hit different APIs with independent rate limiters, so the OSV pass needs no
+// token bucket and simply waits on nothing while the NVD pass is rate-limited.
+// A shared progress value serializes the emit calls and result updates across
+// the two pools and keeps one combined progress counter across them.
+func runPasses(ctx context.Context, nvdTargets, osvTargets []Target, client *nvd.Client, opts Options, result *report.Result, emit func(Event)) {
+	prog := &scanProgress{total: len(nvdTargets) + len(osvTargets)}
+	var passes sync.WaitGroup
+	passes.Add(1)
+	go func() {
+		defer passes.Done()
+		runTargetPool(ctx, nvdTargets, client, opts, prog, result, emit)
+	}()
+	if len(osvTargets) > 0 {
+		emit(Event{Kind: EvPhase,
+			Text: fmt.Sprintf("Checking %d package(s) against OSV.dev…", len(osvTargets))})
+		if opts.Verbose {
+			emit(Event{Kind: EvNote, Text: "note: language and distro packages are checked against OSV.dev, not the NVD CPE dictionary"})
+		}
+		passes.Add(1)
+		go func() {
+			defer passes.Done()
+			runOSVPass(ctx, osvTargets, osv.NewClient(opts.Refresh, opts.Timeout), opts, prog, result, emit)
+		}()
+	}
+	passes.Wait()
+}
+
 // runTargetPool scans the NVD-path targets with the worker pool.
-func runTargetPool(ctx context.Context, targets []Target, client *nvd.Client, opts Options, result *report.Result, emit func(Event)) {
+func runTargetPool(ctx context.Context, targets []Target, client *nvd.Client, opts Options, prog *scanProgress, result *report.Result, emit func(Event)) {
 	runPool(ctx, targets, func(ctx context.Context, t Target) (outcome, error) {
 		return scanTargetFn(ctx, client, t, opts.Verbose)
-	}, poolSize(opts), result, emit)
+	}, poolSize(opts), prog, result, emit)
 }
 
 // runOSVPass checks the language-package targets against OSV.dev with the
 // same worker pool. OSV's query API has no published rate limit, so the pool
 // needs no limiter of its own.
-func runOSVPass(ctx context.Context, targets []Target, client *osv.Client, opts Options, result *report.Result, emit func(Event)) {
+func runOSVPass(ctx context.Context, targets []Target, client *osv.Client, opts Options, prog *scanProgress, result *report.Result, emit func(Event)) {
 	runPool(ctx, targets, func(ctx context.Context, t Target) (outcome, error) {
 		return osvTarget(ctx, client, t)
-	}, poolSize(opts), result, emit)
+	}, poolSize(opts), prog, result, emit)
 }
 
 // runPool scans the targets with the given number of workers. Progress events
 // are emitted as targets start and finish; emit calls and result updates are
-// serialized, so consumers see one event at a time. An interrupted scan
-// reports what was scanned so far.
-func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Context, t Target) (outcome, error), workers int, result *report.Result, emit func(Event)) {
+// serialized through prog, so consumers see one event at a time even when
+// several pools run concurrently. An interrupted scan reports what was
+// scanned so far.
+func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Context, t Target) (outcome, error), workers int, prog *scanProgress, result *report.Result, emit func(Event)) {
 	if len(targets) == 0 {
 		return
 	}
 
-	var (
-		mu       sync.Mutex // serializes emit calls and result updates
-		started  int        // targets picked up by workers
-		finished int        // targets that ran to an outcome
-	)
 	jobs := make(chan int)
 	workers = min(max(workers, 1), len(targets))
 
@@ -393,16 +423,16 @@ func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Cont
 				}
 				t := targets[i]
 
-				mu.Lock()
-				started++
-				current := started
-				emit(Event{Kind: EvTargetStart, Current: current, Total: len(targets), Name: t.Name})
-				mu.Unlock()
+				prog.mu.Lock()
+				prog.started++
+				current := prog.started
+				emit(Event{Kind: EvTargetStart, Current: current, Total: prog.total, Name: t.Name})
+				prog.mu.Unlock()
 
 				outcome, err := scanFn(ctx, t)
 
-				mu.Lock()
-				finished++
+				prog.mu.Lock()
+				prog.finished++
 				switch {
 				case err != nil && ctx.Err() != nil:
 					// Interrupted: the note below reports the partial
@@ -417,19 +447,19 @@ func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Cont
 						Version: t.Version,
 						Error:   err.Error(),
 					})
-					emit(Event{Kind: EvTargetDone, Current: current, Total: len(targets),
+					emit(Event{Kind: EvTargetDone, Current: current, Total: prog.total,
 						Name: t.Name, Version: t.Version, Err: err})
 				case outcome.skipped:
 					result.Skipped = append(result.Skipped, t.Name)
-					emit(Event{Kind: EvTargetDone, Current: current, Total: len(targets),
+					emit(Event{Kind: EvTargetDone, Current: current, Total: prog.total,
 						Name: t.Name, Version: t.Version, Extension: t.Extension, Skipped: true})
 				default:
 					result.Findings = append(result.Findings, outcome.findings...)
-					emit(Event{Kind: EvTargetDone, Current: current, Total: len(targets),
+					emit(Event{Kind: EvTargetDone, Current: current, Total: prog.total,
 						Name: t.Name, Version: t.Version, Extension: t.Extension,
 						Findings: outcome.findings, CPETitle: outcome.cpeTitle})
 				}
-				mu.Unlock()
+				prog.mu.Unlock()
 			}
 		}()
 	}
@@ -446,7 +476,13 @@ func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Cont
 	}()
 	wg.Wait()
 
-	if ctx.Err() != nil && finished < len(targets) {
+	prog.mu.Lock()
+	interrupted := ctx.Err() != nil && prog.finished < prog.total && !prog.noted
+	if interrupted {
+		prog.noted = true
+	}
+	prog.mu.Unlock()
+	if interrupted {
 		emit(Event{Kind: EvNote, Text: "interrupted — reporting what was scanned so far"})
 	}
 }

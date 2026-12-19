@@ -136,6 +136,40 @@ func TestExecuteRoutesLanguagePackagesToOSV(t *testing.T) {
 	}
 }
 
+func TestExecuteRunsNvdAndOsvPassesConcurrently(t *testing.T) {
+	// The NVD and OSV passes hit different APIs with independent rate
+	// limiters, so they run concurrently. Stub the NVD target to wait until
+	// the OSV query has started: if the passes were sequential, the OSV query
+	// would never start while the NVD target waits, and the wait would time
+	// out.
+	osvStarted := make(chan struct{})
+	var once sync.Once
+	stubOSVQueries(t, func(_ context.Context, _ *osv.Client, _, _, _ string) ([]osv.Vuln, error) {
+		once.Do(func() { close(osvStarted) })
+		return nil, nil
+	})
+	stubScanTargets(t, func(ctx context.Context, _ *nvd.Client, _ Target, _ bool) (outcome, error) {
+		select {
+		case <-osvStarted:
+		case <-time.After(2 * time.Second):
+			t.Error("the NVD pass ran before the OSV pass started — the passes are not concurrent")
+		}
+		return outcome{}, nil
+	})
+
+	apps := []inventory.App{
+		{Name: "requests", Version: "2.28.0", Source: "pip"},
+		{Name: "Safari", Version: "26.1", Path: "/Applications/Safari.app"},
+	}
+	if _, err := Execute(context.Background(), Options{
+		Inventory:    &inventory.Bundle{Apps: apps},
+		NoOS:         true,
+		NoExtensions: true,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestExecuteEnrichesExploits(t *testing.T) {
 	// Findings come back annotated with the exploit intelligence: KEV
 	// membership (with the catalog's due date) and the EPSS score.
@@ -345,7 +379,7 @@ func TestRunTargetPoolProcessesEveryTarget(t *testing.T) {
 		starts, dones int
 		result        = &report.Result{}
 	)
-	runTargetPool(context.Background(), targets, nil, Options{}, result, func(e Event) {
+	runTargetPool(context.Background(), targets, nil, Options{}, &scanProgress{total: len(targets)}, result, func(e Event) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch e.Kind {
@@ -389,7 +423,7 @@ func TestRunTargetPoolInterrupted(t *testing.T) {
 
 	var notes int
 	result := &report.Result{}
-	runTargetPool(ctx, []Target{{Name: "a", Version: "1"}, {Name: "b", Version: "1"}}, nil, Options{}, result,
+	runTargetPool(ctx, []Target{{Name: "a", Version: "1"}, {Name: "b", Version: "1"}}, nil, Options{}, &scanProgress{total: 2}, result,
 		func(e Event) {
 			if e.Kind == EvNote {
 				notes++
@@ -419,7 +453,7 @@ func TestRunTargetPoolRecordsScanErrors(t *testing.T) {
 	runTargetPool(context.Background(), []Target{
 		{Name: "bad", Version: "1.0"},
 		{Name: "good", Version: "2.0"},
-	}, nil, Options{}, result, func(Event) {})
+	}, nil, Options{}, &scanProgress{total: 2}, result, func(Event) {})
 
 	if len(result.Findings) != 1 || result.Findings[0].App != "good" {
 		t.Fatalf("findings = %+v, want the good target only", result.Findings)
