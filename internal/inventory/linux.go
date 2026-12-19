@@ -160,10 +160,10 @@ func dpkgUpstreamVersion(v string) string {
 
 // listApplicationsRpm returns every installed package of the rpm database
 // (Fedora, RHEL, openSUSE), sorted by name. The query asks for the upstream
-// version alone — rpm keeps the distro release in a separate field — so no
-// version reduction is needed.
+// version and the distro release, so the packaged version — what the SBOM's
+// Package URL is written against — can be recorded alongside.
 func listApplicationsRpm(ctx context.Context) ([]App, error) {
-	cmd := exec.CommandContext(ctx, "rpm", "-qa", "--queryformat=%{NAME}\t%{VERSION}\n")
+	cmd := exec.CommandContext(ctx, "rpm", "-qa", "--queryformat=%{NAME}\t%{VERSION}\t%{RELEASE}\n")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -181,24 +181,38 @@ func listApplicationsRpm(ctx context.Context) ([]App, error) {
 }
 
 // parseRpmQuery parses the output of "rpm -qa --queryformat", one
-// name-and-upstream-version pair per line.
+// name, upstream-version, and distro-release triple per line. Version is the
+// upstream form NVD CPE ranges are written against; the packaged version —
+// what the SBOM's Package URL is written against — combines the two.
 func parseRpmQuery(out string) []App {
 	var apps []App
 	for _, line := range strings.Split(out, "\n") {
-		name, ver, ok := strings.Cut(line, "\t")
-		if !ok {
+		fields := strings.Split(line, "\t")
+		if len(fields) < 2 {
 			continue
 		}
-		name = strings.TrimSpace(name)
-		ver = strings.TrimSpace(ver)
+		name := strings.TrimSpace(fields[0])
+		ver := strings.TrimSpace(fields[1])
 		if name == "" {
 			continue
 		}
-		apps = append(apps, App{
+		app := App{
 			Name:    name,
 			Version: version.Normalize(ver),
 			Source:  "rpm",
-		})
+		}
+		// The packaged version carries the distro release; a package with
+		// no release records the upstream version alone.
+		rel := ""
+		if len(fields) > 2 {
+			rel = strings.TrimSpace(fields[2])
+		}
+		if rel != "" {
+			app.PackageVersion = ver + "-" + rel
+		} else {
+			app.PackageVersion = ver
+		}
+		apps = append(apps, app)
 	}
 	return apps
 }

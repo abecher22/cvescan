@@ -88,6 +88,35 @@ func Detect() (string, bool) {
 	return Ecosystem(string(data))
 }
 
+// Identity is the distribution identity a Package URL is built from: the
+// family that namespaces the purl ("debian", "ubuntu", "fedora", …) and the
+// release that qualifies it (the os-release VERSION_ID).
+type Identity struct {
+	Family  string
+	Release string
+}
+
+// ParseIdentity extracts the distribution identity from the content of an
+// /etc/os-release file. The family is the lowercased ID field; the release is
+// the VERSION_ID field. Either is empty when the file does not carry it.
+func ParseIdentity(osRelease string) Identity {
+	vals := parse(osRelease)
+	return Identity{
+		Family:  strings.ToLower(strings.TrimSpace(vals["ID"])),
+		Release: strings.TrimSpace(vals["VERSION_ID"]),
+	}
+}
+
+// DetectIdentity reads /etc/os-release and reports the distribution identity.
+// A missing or unreadable file — a non-Linux host — reports the zero identity.
+func DetectIdentity() Identity {
+	data, err := os.ReadFile(osReleasePath)
+	if err != nil {
+		return Identity{}
+	}
+	return ParseIdentity(string(data))
+}
+
 // parse extracts the key=value fields of an /etc/os-release file. Values may
 // be double- or single-quoted; the quotes are stripped.
 func parse(content string) map[string]string {

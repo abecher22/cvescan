@@ -132,23 +132,43 @@ func TestListApplicationsDpkgMissing(t *testing.T) {
 }
 
 func TestParseRpmQuery(t *testing.T) {
-	out := "openssl\t3.2.2\ncurl\t8.7.0\nbroken line without a tab\n"
+	out := "openssl\t3.2.2\t1.fc38\ncurl\t8.7.0\t1.fc39\nbroken line without a tab\n"
 	apps := parseRpmQuery(out)
 	if len(apps) != 2 {
 		t.Fatalf("got %d apps, want 2: %+v", len(apps), apps)
 	}
-	// rpm keeps the upstream version in its own field; it is used as is.
+	// rpm keeps the upstream version in its own field; it is used as is. The
+	// packaged version — what the SBOM's Package URL is written against —
+	// combines the upstream version and the distro release.
 	if apps[0].Name != "openssl" || apps[0].Version != "3.2.2" || apps[0].Source != "rpm" {
 		t.Fatalf("openssl = %+v, want openssl 3.2.2 (rpm)", apps[0])
 	}
+	if apps[0].PackageVersion != "3.2.2-1.fc38" {
+		t.Fatalf("openssl packaged = %q, want 3.2.2-1.fc38", apps[0].PackageVersion)
+	}
 	if apps[1].Name != "curl" || apps[1].Version != "8.7.0" {
 		t.Fatalf("curl = %+v, want curl 8.7.0", apps[1])
+	}
+	if apps[1].PackageVersion != "8.7.0-1.fc39" {
+		t.Fatalf("curl packaged = %q, want 8.7.0-1.fc39", apps[1].PackageVersion)
+	}
+}
+
+func TestParseRpmQueryNoRelease(t *testing.T) {
+	// A package with no distro release records the upstream version alone as
+	// its packaged version; a two-field line (an older query) still parses.
+	apps := parseRpmQuery("vim\t9.1.0\n")
+	if len(apps) != 1 {
+		t.Fatalf("got %d apps, want 1: %+v", len(apps), apps)
+	}
+	if apps[0].Version != "9.1.0" || apps[0].PackageVersion != "9.1.0" {
+		t.Fatalf("vim = %+v, want upstream and packaged 9.1.0", apps[0])
 	}
 }
 
 func TestListApplicationsRpm(t *testing.T) {
 	dir := t.TempDir()
-	writeFakeBin(t, dir, "rpm", "openssl\t3.2.2\ncurl\t8.7.0\n")
+	writeFakeBin(t, dir, "rpm", "openssl\t3.2.2\t1.fc38\ncurl\t8.7.0\t1.fc39\n")
 	t.Setenv("PATH", dir)
 
 	apps, err := listApplicationsRpm(context.Background())
@@ -160,6 +180,9 @@ func TestListApplicationsRpm(t *testing.T) {
 	}
 	if apps[1].Source != "rpm" || apps[1].Version != "3.2.2" {
 		t.Fatalf("unexpected app: %+v", apps[1])
+	}
+	if apps[1].PackageVersion != "3.2.2-1.fc38" {
+		t.Fatalf("unexpected packaged version: %q", apps[1].PackageVersion)
 	}
 }
 

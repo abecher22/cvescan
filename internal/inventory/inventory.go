@@ -24,9 +24,9 @@ type App struct {
 	Source  string
 	// PackageVersion is the version exactly as the package manager records
 	// it — epoch and distro revision included. Distro security data (OSV)
-	// is written against this form, while Version is the upstream form NVD
-	// CPE ranges are written against. Empty for sources that are not distro
-	// packages.
+	// is written against this form, and so is the SBOM's Package URL, while
+	// Version is the upstream form NVD CPE ranges are written against. Empty
+	// for sources that are not distro packages.
 	PackageVersion string
 	// SourceName is the source package a binary package was built from,
 	// which is what the distro's security data is keyed on (e.g. "curl" for

@@ -149,4 +149,53 @@ func TestDetectMissingFile(t *testing.T) {
 	if _, ok := Detect(); ok {
 		t.Error("Detect() should report no ecosystem when the file is missing")
 	}
+	if id := DetectIdentity(); id != (Identity{}) {
+		t.Errorf("DetectIdentity() = %+v, want the zero identity when the file is missing", id)
+	}
+}
+
+func TestParseIdentity(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    Identity
+	}{
+		{
+			name:    "ubuntu noble LTS",
+			content: "NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nPRETTY_NAME=\"Ubuntu 24.04.3 LTS (Noble Numbat)\"\nID=ubuntu\n",
+			want:    Identity{Family: "ubuntu", Release: "24.04"},
+		},
+		{
+			name:    "debian bookworm",
+			content: "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nID=debian\nVERSION_ID=\"12\"\n",
+			want:    Identity{Family: "debian", Release: "12"},
+		},
+		{
+			name:    "uppercase id is lowercased",
+			content: "ID=Debian\nVERSION_ID=12\n",
+			want:    Identity{Family: "debian", Release: "12"},
+		},
+		{
+			name:    "fedora carries no OSV ecosystem but a purl identity",
+			content: "ID=fedora\nVERSION_ID=\"38\"\n",
+			want:    Identity{Family: "fedora", Release: "38"},
+		},
+		{
+			name:    "no version id leaves the release empty",
+			content: "ID=arch\n",
+			want:    Identity{Family: "arch"},
+		},
+		{
+			name:    "empty content is the zero identity",
+			content: "",
+			want:    Identity{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ParseIdentity(tc.content); got != tc.want {
+				t.Errorf("ParseIdentity() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
 }

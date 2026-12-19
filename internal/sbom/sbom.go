@@ -5,9 +5,10 @@
 //
 // The SBOM describes what is installed, not what is vulnerable: it is the
 // inventory a vulnerability scanner or supply-chain tool consumes. Language
-// packages additionally carry a Package URL (purl), the ecosystem identifier
-// dependency tooling matches advisories against; the other sources have no
-// standard purl type and are listed by name and version alone.
+// packages carry a Package URL (purl) for their ecosystem, and distro packages
+// carry a deb or rpm purl qualified by the distribution release — the
+// identifiers dependency tooling matches advisories against; the remaining
+// sources have no standard purl type and are listed by name and version alone.
 package sbom
 
 import (
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/distro"
 	"github.com/abecher22/cvescan/internal/extensions"
 	"github.com/abecher22/cvescan/internal/inventory"
 	"github.com/abecher22/cvescan/internal/version"
@@ -29,6 +31,10 @@ import (
 type Component struct {
 	Name    string
 	Version string
+	// PackageVersion is the packaged version for distro packages (dpkg,
+	// rpm) — the form their Package URL is written against. Empty for the
+	// other sources.
+	PackageVersion string
 	// Source is the inventory source the software came from (homebrew, pip,
 	// apple, disk, dpkg, …); it decides the purl and the component type.
 	Source string
@@ -57,10 +63,11 @@ func BuildComponents(apps []inventory.App, exts []extensions.Extension) []Compon
 	}
 	for _, a := range apps {
 		add("app\x00"+strings.ToLower(a.Name)+"\x00"+a.Source, Component{
-			Name:    a.Name,
-			Version: a.Version,
-			Source:  a.Source,
-			Kind:    inventory.KindApplication,
+			Name:           a.Name,
+			Version:        a.Version,
+			PackageVersion: a.PackageVersion,
+			Source:         a.Source,
+			Kind:           inventory.KindApplication,
 		})
 	}
 	for _, e := range exts {
@@ -86,10 +93,16 @@ func BuildComponents(apps []inventory.App, exts []extensions.Extension) []Compon
 	return comps
 }
 
-// purl returns the Package URL identifying a component in its ecosystem, or
-// "" when the source has no standard purl type. Only the language package
-// managers map to a purl type; applications, formulae, distro packages, and
-// extensions are listed by name and version alone.
+// detectIdentity is the distribution identity seam: tests replace it so the
+// deb and rpm Package URLs are built from a fixture instead of the host's
+// /etc/os-release.
+var detectIdentity = distro.DetectIdentity
+
+// purl returns the Package URL identifying a language package in its
+// ecosystem, or "" when the source has no standard purl type. Only the
+// language package managers map to a purl type; applications, formulae, and
+// extensions are listed by name and version alone. Distro packages are handled
+// by componentPURL instead.
 func purl(source, name, ver string) string {
 	var ptype string
 	switch source {
@@ -112,6 +125,47 @@ func purl(source, name, ver string) string {
 	return "pkg:" + ptype + "/" + name + "@" + ver
 }
 
+// componentPURL returns the Package URL identifying a component, or "" when
+// its source has no standard purl type. Language packages map to their
+// ecosystem's type; distro packages map to the deb or rpm type, written
+// against the packaged version and qualified by the distribution release.
+func componentPURL(comp Component, id distro.Identity) string {
+	switch comp.Source {
+	case "dpkg":
+		return distroPURL("deb", comp.Name, packagedVersion(comp), id)
+	case "rpm":
+		return distroPURL("rpm", comp.Name, packagedVersion(comp), id)
+	default:
+		return purl(comp.Source, comp.Name, comp.Version)
+	}
+}
+
+// packagedVersion is the version a distro package's Package URL is written
+// against: the packaged version, falling back to the upstream one when the
+// package manager recorded no packaged form.
+func packagedVersion(comp Component) string {
+	if strings.TrimSpace(comp.PackageVersion) != "" {
+		return comp.PackageVersion
+	}
+	return comp.Version
+}
+
+// distroPURL builds a deb or rpm Package URL: the distribution family
+// namespaces it, the packaged version pins it, and the release qualifies it.
+// It returns "" when the name, version, or family is unknown — a purl without
+// them would identify nothing.
+func distroPURL(ptype, name, ver string, id distro.Identity) string {
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(ver) == "" ||
+		strings.TrimSpace(id.Family) == "" {
+		return ""
+	}
+	p := "pkg:" + ptype + "/" + id.Family + "/" + name + "@" + ver
+	if id.Release != "" {
+		p += "?distro=" + id.Release
+	}
+	return p
+}
+
 // componentType maps an inventory source to a CycloneDX component type: code
 // installed by a package manager is a library; application bundles, sandboxed
 // apps, and browser extensions are applications.
@@ -127,6 +181,7 @@ func componentType(source string) string {
 // WriteSPDX writes the inventory as an SPDX 2.3 JSON document.
 func WriteSPDX(w io.Writer, bundle inventory.Bundle) error {
 	comps := BuildComponents(bundle.Apps, bundle.Extensions)
+	id := detectIdentity()
 	doc := spdxDocument{
 		SPDXID:            "SPDXRef-DOCUMENT",
 		SPDXVersion:       "SPDX-2.3",
@@ -147,7 +202,7 @@ func WriteSPDX(w io.Writer, bundle inventory.Bundle) error {
 			DownloadLocation: "NOASSERTION",
 			FilesAnalyzed:    false,
 		}
-		if p := purl(comp.Source, comp.Name, comp.Version); p != "" {
+		if p := componentPURL(comp, id); p != "" {
 			pkg.ExternalRefs = []spdxExternalRef{{
 				ReferenceCategory: "PACKAGE-MANAGER",
 				ReferenceType:     "purl",
@@ -162,6 +217,7 @@ func WriteSPDX(w io.Writer, bundle inventory.Bundle) error {
 // WriteCycloneDX writes the inventory as a CycloneDX 1.5 JSON document.
 func WriteCycloneDX(w io.Writer, bundle inventory.Bundle) error {
 	comps := BuildComponents(bundle.Apps, bundle.Extensions)
+	id := detectIdentity()
 	doc := cycloneDocument{
 		BomFormat:   "CycloneDX",
 		SpecVersion: "1.5",
@@ -180,7 +236,7 @@ func WriteCycloneDX(w io.Writer, bundle inventory.Bundle) error {
 				{Name: "cvescan:source", Value: comp.Source},
 			},
 		}
-		if p := purl(comp.Source, comp.Name, comp.Version); p != "" {
+		if p := componentPURL(comp, id); p != "" {
 			cc.PURL = p
 			cc.BOMRef = p
 		}

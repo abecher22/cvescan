@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/abecher22/cvescan/internal/distro"
 	"github.com/abecher22/cvescan/internal/extensions"
 	"github.com/abecher22/cvescan/internal/inventory"
 )
@@ -29,6 +30,104 @@ func TestPurl(t *testing.T) {
 		if got := purl(tc.source, tc.name, tc.ver); got != tc.want {
 			t.Errorf("purl(%q, %q, %q) = %q, want %q", tc.source, tc.name, tc.ver, got, tc.want)
 		}
+	}
+}
+
+func TestComponentPURLDistro(t *testing.T) {
+	ubuntu := distro.Identity{Family: "ubuntu", Release: "24.04"}
+	fedora := distro.Identity{Family: "fedora", Release: "39"}
+	cases := []struct {
+		comp Component
+		id   distro.Identity
+		want string
+	}{
+		// A dpkg package is a deb purl: the family namespaces it, the
+		// packaged version pins it, the release qualifies it.
+		{Component{Name: "curl", PackageVersion: "8.5.0-2ubuntu10.4", Source: "dpkg"}, ubuntu,
+			"pkg:deb/ubuntu/curl@8.5.0-2ubuntu10.4?distro=24.04"},
+		// An rpm package is an rpm purl.
+		{Component{Name: "curl", PackageVersion: "8.7.0-1.fc39", Source: "rpm"}, fedora,
+			"pkg:rpm/fedora/curl@8.7.0-1.fc39?distro=39"},
+		// A distro package with no packaged version falls back to upstream.
+		{Component{Name: "vim", Version: "9.1.0", Source: "dpkg"}, ubuntu,
+			"pkg:deb/ubuntu/vim@9.1.0?distro=24.04"},
+		// No release leaves the qualifier off.
+		{Component{Name: "curl", PackageVersion: "8.5.0-2", Source: "dpkg"},
+			distro.Identity{Family: "ubuntu"}, "pkg:deb/ubuntu/curl@8.5.0-2"},
+		// An unknown family, name, or version identifies nothing.
+		{Component{Name: "curl", PackageVersion: "8.5.0", Source: "dpkg"}, distro.Identity{}, ""},
+		{Component{Name: "", PackageVersion: "8.5.0", Source: "dpkg"}, ubuntu, ""},
+		{Component{Name: "curl", Source: "dpkg"}, ubuntu, ""},
+		// Language packages and applications route through the plain purl.
+		{Component{Name: "requests", Version: "2.28.0", Source: "pip"}, ubuntu,
+			"pkg:pypi/requests@2.28.0"},
+		{Component{Name: "Safari", Version: "26.1", Source: "apple"}, ubuntu, ""},
+	}
+	for _, tc := range cases {
+		if got := componentPURL(tc.comp, tc.id); got != tc.want {
+			t.Errorf("componentPURL(%+v) = %q, want %q", tc.comp, got, tc.want)
+		}
+	}
+}
+
+func TestWriteSPDXDistroPURL(t *testing.T) {
+	old := detectIdentity
+	detectIdentity = func() distro.Identity {
+		return distro.Identity{Family: "ubuntu", Release: "24.04"}
+	}
+	t.Cleanup(func() { detectIdentity = old })
+
+	bundle := inventory.Bundle{
+		Apps: []inventory.App{
+			{Name: "curl", Version: "8.5.0", PackageVersion: "8.5.0-2ubuntu10.4", Source: "dpkg"},
+		},
+	}
+	var buf bytes.Buffer
+	if err := WriteSPDX(&buf, bundle); err != nil {
+		t.Fatal(err)
+	}
+	var doc spdxDocument
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatalf("SPDX output is not valid JSON: %v\n%s", err, buf.String())
+	}
+	if len(doc.Packages) != 1 {
+		t.Fatalf("packages = %d, want 1", len(doc.Packages))
+	}
+	refs := doc.Packages[0].ExternalRefs
+	if len(refs) != 1 || refs[0].ReferenceLocator != "pkg:deb/ubuntu/curl@8.5.0-2ubuntu10.4?distro=24.04" {
+		t.Errorf("curl externalRefs = %+v, want the deb purl", refs)
+	}
+}
+
+func TestWriteCycloneDXDistroPURL(t *testing.T) {
+	old := detectIdentity
+	detectIdentity = func() distro.Identity {
+		return distro.Identity{Family: "fedora", Release: "39"}
+	}
+	t.Cleanup(func() { detectIdentity = old })
+
+	bundle := inventory.Bundle{
+		Apps: []inventory.App{
+			{Name: "curl", Version: "8.7.0", PackageVersion: "8.7.0-1.fc39", Source: "rpm"},
+		},
+	}
+	var buf bytes.Buffer
+	if err := WriteCycloneDX(&buf, bundle); err != nil {
+		t.Fatal(err)
+	}
+	var doc cycloneDocument
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatalf("CycloneDX output is not valid JSON: %v\n%s", err, buf.String())
+	}
+	if len(doc.Components) != 1 {
+		t.Fatalf("components = %d, want 1", len(doc.Components))
+	}
+	c := doc.Components[0]
+	if c.PURL != "pkg:rpm/fedora/curl@8.7.0-1.fc39?distro=39" {
+		t.Errorf("curl purl = %q, want the rpm purl", c.PURL)
+	}
+	if c.BOMRef != c.PURL {
+		t.Errorf("bom-ref = %q, want the purl %q", c.BOMRef, c.PURL)
 	}
 }
 
