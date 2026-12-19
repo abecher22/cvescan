@@ -28,14 +28,61 @@ func Normalize(v string) string {
 	return v
 }
 
-// Compare compares two dot-separated version strings, returning -1, 0 or 1.
-// Numeric components are compared numerically; anything else is compared
-// lexicographically. Missing components are treated as "0".
+// Compare compares two version strings, returning -1, 0 or 1.
+//
+// Versions are parsed semver-style: an optional leading "v" (only when
+// followed by a digit), a dot-separated numeric core, an optional "-"
+// pre-release part, and optional "+build" metadata, which is ignored per
+// semver §10. Core components are compared numerically when both are
+// numeric and lexicographically otherwise; missing components are treated
+// as "0".
+//
+// When the cores are equal, the pre-release decides: a pre-release version
+// ranks below the release (1.2.3-rc1 < 1.2.3), fixing the old behavior
+// where the hyphen made the whole component lexicographic and ordered an
+// RC after the final release. Pre-release identifiers are compared per
+// semver §11: numeric identifiers rank below alphanumeric ones, numeric
+// identifiers compare numerically (007 == 7), and fewer dot-separated
+// fields rank lower when all shared identifiers are equal.
 func Compare(a, b string) int {
-	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
-	if a == b {
-		return 0
+	ac, ap := splitVersion(a)
+	bc, bp := splitVersion(b)
+	if c := compareCores(ac, bc); c != 0 {
+		return c
 	}
+	// Cores are equal: the pre-release part decides, if any.
+	switch {
+	case ap == "" && bp == "":
+		return 0
+	case ap == "":
+		return 1 // the release outranks any pre-release
+	case bp == "":
+		return -1
+	}
+	return comparePre(ap, bp)
+}
+
+// splitVersion trims a version, strips an optional leading v/V when
+// followed by a digit (so "v1.2.3" equals "1.2.3", consistent with
+// Normalize), drops +build metadata at the first "+", and splits off the
+// pre-release part at the first "-" of the remainder.
+func splitVersion(v string) (core, pre string) {
+	v = strings.TrimSpace(v)
+	if len(v) > 1 && (v[0] == 'v' || v[0] == 'V') && v[1] >= '0' && v[1] <= '9' {
+		v = v[1:]
+	}
+	if i := strings.IndexByte(v, '+'); i >= 0 {
+		v = v[:i]
+	}
+	if i := strings.IndexByte(v, '-'); i >= 0 {
+		return v[:i], v[i+1:]
+	}
+	return v, ""
+}
+
+// compareCores compares two dot-separated core strings, treating missing
+// components as "0".
+func compareCores(a, b string) int {
 	as, bs := strings.Split(a, "."), strings.Split(b, ".")
 	n := len(as)
 	if len(bs) > n {
@@ -54,6 +101,78 @@ func Compare(a, b string) int {
 		}
 	}
 	return 0
+}
+
+// comparePre compares two pre-release strings per semver §11: dot-
+// separated identifiers compared left to right, with a shorter identifier
+// list ranking lower when all shared identifiers are equal.
+func comparePre(a, b string) int {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	n := len(as)
+	if len(bs) < n {
+		n = len(bs)
+	}
+	for i := 0; i < n; i++ {
+		if c := comparePreIdent(as[i], bs[i]); c != 0 {
+			return c
+		}
+	}
+	switch {
+	case len(as) < len(bs):
+		return -1
+	case len(as) > len(bs):
+		return 1
+	}
+	return 0
+}
+
+// comparePreIdent compares one pair of pre-release identifiers. Numeric
+// identifiers (digits only) rank below alphanumeric ones.
+func comparePreIdent(a, b string) int {
+	an, aNum := numericIdent(a)
+	bn, bNum := numericIdent(b)
+	switch {
+	case aNum && !bNum:
+		return -1
+	case !aNum && bNum:
+		return 1
+	}
+	if aNum {
+		return compareNumeric(an, bn)
+	}
+	return strings.Compare(a, b)
+}
+
+// numericIdent reports whether s is a non-empty run of ASCII digits and
+// returns it with leading zeros stripped.
+func numericIdent(s string) (string, bool) {
+	if s == "" {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return "", false
+		}
+	}
+	i := 0
+	for i < len(s)-1 && s[i] == '0' {
+		i++
+	}
+	return s[i:], true
+}
+
+// compareNumeric compares two digit-only strings numerically without
+// parsing them, so arbitrarily long numbers are safe: after leading-zero
+// stripping, the longer one is larger, and equal-length ones compare
+// lexicographically.
+func compareNumeric(a, b string) int {
+	switch {
+	case len(a) < len(b):
+		return -1
+	case len(a) > len(b):
+		return 1
+	}
+	return strings.Compare(a, b)
 }
 
 func compareComponent(a, b string) int {

@@ -39,6 +39,62 @@ func FuzzCompare(f *testing.F) {
 	})
 }
 
+// TestCompareSemver checks the ordering rules Compare implements: a
+// pre-release ranks below its release, build metadata is ignored, "v"
+// prefixes are equal to unprefixed versions, and pre-release identifiers
+// follow semver §11.
+func TestCompareSemver(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b string
+		want int
+	}{
+		// The core fix: an RC ranks below the final release, the way
+		// the old dot-splitting comparison got backwards.
+		{"rc below release", "1.2.3-rc1", "1.2.3", -1},
+		{"release above rc", "1.2.3", "1.2.3-rc1", 1},
+		{"alpha below beta below rc below release", "1.0.0-alpha", "1.0.0-beta", -1},
+		{"beta below rc", "1.0.0-beta", "1.0.0-rc.1", -1},
+		{"rc below release dotted", "1.0.0-rc.1", "1.0.0", -1},
+		{"rc versions ordered", "1.2.3-rc1", "1.2.3-rc2", -1},
+		// Leading v is cosmetic.
+		{"v prefix equal", "v1.2.3", "1.2.3", 0},
+		{"V prefix equal", "V1.2.3", "1.2.3", 0},
+		{"v prefix with prerelease", "v1.2.3-rc1", "1.2.3-rc1", 0},
+		// Build metadata is ignored per semver §10.
+		{"build metadata ignored", "1.2.3+build1", "1.2.3", 0},
+		{"build metadata equal", "1.2.3+build1", "1.2.3+build2", 0},
+		{"build after prerelease", "1.2.3-rc1+exp.sha.5114f85", "1.2.3-rc1", 0},
+		{"prerelease still below release with build", "1.2.3-rc1+build", "1.2.3", -1},
+		// Missing components are zero.
+		{"missing components", "1.0", "1.0.0", 0},
+		{"numeric cores", "1.2", "1.10", -1},
+		{"numeric cores major", "2.0", "1.9.9", 1},
+		{"zero-padded equal", "007", "7", 0},
+		{"empty equals zero", "", "0", 0},
+		// Pre-release identifier rules (semver §11).
+		{"numeric identifier ranks below alphanumeric", "1.0.0-1", "1.0.0-alpha", -1},
+		{"numeric identifiers compared numerically", "1.0.0-rc.007", "1.0.0-rc.7", 0},
+		{"numeric identifier magnitude", "1.0.0-rc.2", "1.0.0-rc.11", -1},
+		{"fewer fields rank lower", "1.0.0-alpha", "1.0.0-alpha.1", -1},
+		{"alphanumeric compared lexically", "1.0.0-alpha.beta", "1.0.0-alpha.beta.1", -1},
+		// Whitespace and non-numeric junk keep working.
+		{"whitespace trimmed", "1.2.3 ", " 1.2.3", 0},
+		{"lexicographic fallback", "abc", "abd", -1},
+		{"date-like cores", "20231129", "77.0", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Compare(tc.a, tc.b); got != tc.want {
+				t.Errorf("Compare(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+			}
+			if got := Compare(tc.b, tc.a); got != -tc.want {
+				t.Errorf("Compare(%q, %q) = %d, want %d (antisymmetry)", tc.b, tc.a, got, -tc.want)
+			}
+		})
+	}
+}
+
 // FuzzNormalize checks that Normalize never panics, is idempotent, and
 // either returns its input unchanged (when it holds no digits at all) or a
 // string that starts with a digit.
