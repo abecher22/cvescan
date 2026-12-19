@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/completion"
 	"github.com/abecher22/cvescan/internal/config"
 	"github.com/abecher22/cvescan/internal/history"
 	"github.com/abecher22/cvescan/internal/inventory"
@@ -23,8 +26,9 @@ import (
 // ---------------------------------------------------------------------------
 
 // headless wires the seams so run()/runMain() behave deterministically in a
-// test: stdout is never a terminal and the scan history lives in a fresh temp
-// directory. It returns the history directory.
+// test: stdout is never a terminal, the scan history lives in a fresh temp
+// directory, and cache maintenance is stubbed so no test ever touches the
+// user's real cache directory. It returns the history directory.
 func headless(t *testing.T) string {
 	t.Helper()
 	oldTTY := stdoutIsTerminal
@@ -32,9 +36,15 @@ func headless(t *testing.T) string {
 	dir := t.TempDir()
 	oldStore := newHistoryStore
 	newHistoryStore = func() *history.Store { return history.NewAt(dir) }
+	oldPrune := pruneCache
+	pruneCache = func() int { return 0 }
+	oldClean := cleanCache
+	cleanCache = func() int { return 0 }
 	t.Cleanup(func() {
 		stdoutIsTerminal = oldTTY
 		newHistoryStore = oldStore
+		pruneCache = oldPrune
+		cleanCache = oldClean
 	})
 	return dir
 }
@@ -607,6 +617,111 @@ func TestSaveHistoryWarnsOnFailure(t *testing.T) {
 	saveHistory(&report.Result{}, store, false, false, &stderr)
 	if !strings.Contains(stderr.String(), "warning") {
 		t.Errorf("stderr = %q, want a warning", stderr.String())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// cache maintenance
+// ---------------------------------------------------------------------------
+
+func TestRunMainCleanCache(t *testing.T) {
+	old := cleanCache
+	var calls int
+	cleanCache = func() int { calls++; return 3 }
+	t.Cleanup(func() { cleanCache = old })
+
+	var stdout, stderr bytes.Buffer
+	if code := runMain(context.Background(), []string{"--clean-cache"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d, want 0\nstderr: %s", code, stderr.String())
+	}
+	if calls != 1 {
+		t.Errorf("cleanCache called %d times, want 1", calls)
+	}
+	if !strings.Contains(stdout.String(), "3 cache entries") {
+		t.Errorf("stdout = %q, want the removed count", stdout.String())
+	}
+}
+
+func TestRunMainCleanCacheEmpty(t *testing.T) {
+	old := cleanCache
+	cleanCache = func() int { return 0 }
+	t.Cleanup(func() { cleanCache = old })
+
+	var stdout, stderr bytes.Buffer
+	if code := runMain(context.Background(), []string{"--clean-cache"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d, want 0\nstderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "empty") {
+		t.Errorf("stdout = %q, want the empty-cache note", stdout.String())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// --completion
+// ---------------------------------------------------------------------------
+
+func TestRunMainCompletion(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		var stdout, stderr bytes.Buffer
+		if code := runMain(context.Background(), []string{"--completion", shell}, &stdout, &stderr); code != 0 {
+			t.Fatalf("code = %d for --completion %s, want 0\nstderr: %s", code, shell, stderr.String())
+		}
+		if stdout.Len() == 0 {
+			t.Errorf("--completion %s printed nothing", shell)
+		}
+	}
+}
+
+func TestRunMainCompletionUnknownShell(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := runMain(context.Background(), []string{"--completion", "powershell"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("code = %d for an unknown shell, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "powershell") {
+		t.Errorf("stderr = %q, want the unknown shell named", stderr.String())
+	}
+}
+
+func TestCompletionCoversEveryFlag(t *testing.T) {
+	// The completion set must cover every flag the CLI registers: a flag
+	// added to newFlagSet but not to the completion set fails here, and vice
+	// versa. The two lists live in different packages, so this is the only
+	// guard against them drifting apart.
+	registered := map[string]bool{}
+	newFlagSet(&flags{}, io.Discard).VisitAll(func(fl *flag.Flag) { registered[fl.Name] = true })
+
+	completed := map[string]bool{}
+	for _, f := range completion.Flags {
+		completed[f.Name] = true
+	}
+	for name := range registered {
+		if !completed[name] {
+			t.Errorf("flag --%s is registered but missing from the completion set", name)
+		}
+	}
+	for _, f := range completion.Flags {
+		if !registered[f.Name] {
+			t.Errorf("completion set has --%s but the CLI does not register it", f.Name)
+		}
+	}
+}
+
+func TestRunPrunesStaleCache(t *testing.T) {
+	// A scan run bounds the cache's growth by pruning stale responses
+	// first; the prune is best-effort and says nothing unless verbose.
+	headless(t)
+	stubScan(t, &report.Result{}, nil)
+	oldPrune := pruneCache
+	var pruned int
+	pruneCache = func() int { pruned++; return 0 }
+	t.Cleanup(func() { pruneCache = oldPrune })
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), scan.Options{JSONOut: true}, false, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if pruned != 1 {
+		t.Errorf("pruneCache called %d times, want 1", pruned)
 	}
 }
 

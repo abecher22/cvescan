@@ -33,6 +33,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/cache"
+	"github.com/abecher22/cvescan/internal/completion"
 	"github.com/abecher22/cvescan/internal/config"
 	"github.com/abecher22/cvescan/internal/history"
 	"github.com/abecher22/cvescan/internal/inventory"
@@ -61,6 +63,8 @@ var (
 	newHistoryStore  = history.New
 	stdoutIsTerminal = ui.StdoutIsTerminal
 	listBundle       = inventory.ListBundle
+	cleanCache       = cache.Clean
+	pruneCache       = cache.PruneStale
 )
 
 func main() {
@@ -86,6 +90,12 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "cvescan", version.AppVersion)
 		return 0
 	}
+	if f.completion != "" {
+		return completionRun(f.completion, stdout, stderr)
+	}
+	if f.cleanCache {
+		return cleanCacheRun(stdout)
+	}
 
 	if err := resolveOptions(f); err != nil {
 		fmt.Fprintln(stderr, "cvescan:", err)
@@ -109,6 +119,8 @@ type flags struct {
 	opts        scan.Options
 	noHistory   bool
 	showVersion bool
+	cleanCache  bool
+	completion  string
 	configPath  string
 	set         map[string]bool
 }
@@ -118,6 +130,20 @@ type flags struct {
 // known and the parser can be driven from tests.
 func parseFlags(args []string, stderr io.Writer) (*flags, error) {
 	f := &flags{set: map[string]bool{}}
+	fs := newFlagSet(f, stderr)
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	fs.Visit(func(fl *flag.Flag) { f.set[fl.Name] = true })
+	// Normalize the SBOM format so validation and routing see one shape.
+	f.opts.SBOM = strings.ToLower(strings.TrimSpace(f.opts.SBOM))
+	return f, nil
+}
+
+// newFlagSet builds the cvescan flag set, registering every flag the CLI
+// accepts. It is split out from parseFlags so tests can enumerate the
+// registered flags and check they match the completion set.
+func newFlagSet(f *flags, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("cvescan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.BoolVar(&f.opts.JSONOut, "json", false, "print results as JSON")
@@ -140,13 +166,9 @@ func parseFlags(args []string, stderr io.Writer) (*flags, error) {
 	fs.StringVar(&f.configPath, "config", "", "path to a YAML config file (default: the cvescan config directory)")
 	fs.BoolVar(&f.opts.Verbose, "verbose", false, "show extra detail (skipped apps, resolved CPEs)")
 	fs.BoolVar(&f.showVersion, "version", false, "print the cvescan version and exit")
-	if err := fs.Parse(args); err != nil {
-		return nil, err
-	}
-	fs.Visit(func(fl *flag.Flag) { f.set[fl.Name] = true })
-	// Normalize the SBOM format so validation and routing see one shape.
-	f.opts.SBOM = strings.ToLower(strings.TrimSpace(f.opts.SBOM))
-	return f, nil
+	fs.BoolVar(&f.cleanCache, "clean-cache", false, "remove every cached response, CVE store, and remediation entry, and exit (the scan history is kept)")
+	fs.StringVar(&f.completion, "completion", "", "print a shell completion script (bash, zsh, fish) and exit")
+	return fs
 }
 
 // resolveOptions merges the config file into the options and exports the AI
@@ -243,6 +265,12 @@ func run(ctx context.Context, opts scan.Options, noHistory bool, stdout, stderr 
 		return writeSBOM(ctx, opts, stdout)
 	}
 
+	// Bound the cache's growth: drop the responses that have outlived every
+	// TTL cvescan uses. Best-effort — a pruning hiccup never fails a run.
+	if n := pruneCache(); n > 0 && opts.Verbose {
+		fmt.Fprintf(stderr, "cache: pruned %d stale response(s)\n", n)
+	}
+
 	// Resolve the "last" shorthands of --load and --diff before the run:
 	// the current scan joins the history only once it has finished, so
 	// both must resolve against the history as it stood before this run.
@@ -321,6 +349,36 @@ func run(ctx context.Context, opts scan.Options, noHistory bool, stdout, stderr 
 		return err
 	}
 	return failOnExit(result, opts.FailOn)
+}
+
+// completionRun prints the shell completion script for the named shell. An
+// unknown shell is the run's error: the shells with a script are bash, zsh,
+// and fish.
+func completionRun(shell string, stdout, stderr io.Writer) int {
+	script, ok := completion.Script(shell)
+	if !ok {
+		fmt.Fprintf(stderr, "cvescan: unknown shell %q for --completion: want bash, zsh, or fish\n", shell)
+		return 1
+	}
+	fmt.Fprint(stdout, script)
+	return 0
+}
+
+// cleanCacheRun removes every regenerable cache and reports what was
+// reclaimed. It is the --clean-cache maintenance operation: it never scans,
+// and the scan history is kept.
+func cleanCacheRun(stdout io.Writer) int {
+	n := cleanCache()
+	if n == 0 {
+		fmt.Fprintln(stdout, "cvescan: the cache is empty — nothing to remove")
+	} else {
+		entr := "entries"
+		if n == 1 {
+			entr = "entry"
+		}
+		fmt.Fprintf(stdout, "cvescan: removed %d cache %s from %s\n", n, entr, cache.Dir())
+	}
+	return 0
 }
 
 // validateOptions rejects option combinations and values the run cannot

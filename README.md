@@ -96,12 +96,15 @@ not re-fetched in full: the scan asks NVD only for the CVEs modified since the
 list was last written (its `lastModStartDate`) and merges them into the stored
 set, so a scan days apart costs a handful of requests instead of the product's
 whole history. A list older than NVD's 120-day date-range window — or one
-named by `--refresh` — is re-fetched in full. Scan targets are processed by a
-worker pool sized from the NVD rate limit in effect (four workers without an
-API key, sixteen with one); the NVD client's rate limiter keeps the request
-rate inside the API's published limits, so the pool speeds a scan up without
-ever outpacing what NVD allows. `--workers` (or `workers` in the config file)
-overrides the pool size.
+named by `--refresh` — is re-fetched in full. The cache also bounds its own
+growth: every run drops cached responses that have outlived the longest TTL
+(30 days), and `--clean-cache` removes all of it on demand — the response
+cache, the per-product CVE store, and the remediation entries — keeping the
+scan history. Scan targets are processed by a worker pool sized from the NVD
+rate limit in effect (four workers without an API key, sixteen with one); the
+NVD client's rate limiter keeps the request rate inside the API's published
+limits, so the pool speeds a scan up without ever outpacing what NVD allows.
+`--workers` (or `workers` in the config file) overrides the pool size.
 
 ## Risk score
 
@@ -214,6 +217,7 @@ is piped) it falls back to a per-app progress list.
 | `--diff` | — | Compare against a saved `--json` result and report what changed (`last` for the most recent) |
 | `--no-history` | off | Do not save this scan to the scan history |
 | `--refresh` | off | Ignore cached NVD responses |
+| `--clean-cache` | off | Remove every cached response, CVE store, and remediation entry, and exit (the scan history is kept) |
 | `--fail-on` | — | Exit non-zero when a finding reaches this severity: `critical`, `high`, `medium`, `low` |
 | `--api-key` | `$NVD_API_KEY` | NVD API key |
 | `--timeout` | 90s | Per-request HTTP timeout |
@@ -221,6 +225,7 @@ is piped) it falls back to a per-app progress list.
 | `--config` | — | Path to a YAML config file (default: the cvescan config directory — see [Config file](#config-file)) |
 | `--verbose` | off | Show skipped apps and the CPE each app resolved to |
 | `--version` | off | Print the cvescan version and exit |
+| `--completion` | — | Print a shell completion script (`bash`, `zsh`, or `fish`) and exit — see [Shell completion](#shell-completion) |
 
 ## Config file
 
@@ -260,6 +265,26 @@ line beats `fail_on: high` in the file, and `NVD_API_KEY` in the environment
 beats `nvd_api_key` in the file. The `ai` keys are exported into the
 environment the AI client reads, so `CVESCAN_AI_PROVIDER` and the provider's
 model variable still win over them.
+
+## Shell completion
+
+`--completion SHELL` prints a completion script for `bash`, `zsh`, or `fish`
+— it completes the flag names, the value sets (`--sbom`, `--fail-on`,
+`--completion`), and the paths of the file-valued flags (`--load`, `--diff`,
+`--config`). Install it the way your shell expects:
+
+```sh
+# bash (Linux; macOS also works with this)
+cvescan --completion bash > ~/.local/share/bash-completion/completions/cvescan
+
+# zsh (drop it on fpath)
+cvescan --completion zsh > "${fpath[1]}/_cvescan"
+
+# fish
+cvescan --completion fish > ~/.config/fish/completions/cvescan.fish
+```
+
+Open a new shell afterwards (or `source` the script) and `<TAB>` completes.
 
 ## Scan diffing
 
@@ -352,9 +377,12 @@ browser extensions, each with its name and version.
 Language packages additionally carry a [Package URL](https://github.com/package-url/purl-spec)
 (purl) — `pkg:pypi/…`, `pkg:npm/…`, `pkg:gem/…`, `pkg:cargo/…`,
 `pkg:golang/…` — the ecosystem identifier dependency tooling matches
-advisories against. The other sources have no standard purl type and are
-listed by name and version alone; each CycloneDX component records its
-inventory source as a `cvescan:source` property.
+advisories against. Distro packages carry a `pkg:deb/…` or `pkg:rpm/…` purl
+too, written against the packaged version and qualified by the distribution
+release (`pkg:deb/ubuntu/curl@8.5.0-2ubuntu10.4?distro=24.04`). The remaining
+sources have no standard purl type and are listed by name and version alone;
+each CycloneDX component records its inventory source as a `cvescan:source`
+property.
 
 An SBOM run is always headless (like `--json` and `--sarif`), never touches
 the scan history, and makes no NVD or OSV calls — it only enumerates the
