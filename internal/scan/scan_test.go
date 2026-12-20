@@ -483,6 +483,12 @@ func TestUseTUI(t *testing.T) {
 	if UseTUI(Options{SARIFOut: true}, true) {
 		t.Fatal("--sarif disables TUI")
 	}
+	if UseTUI(Options{Fix: true}, true) {
+		t.Fatal("--fix disables TUI")
+	}
+	if UseTUI(Options{Fix: true, TUI: true}, false) {
+		t.Fatal("--fix disables TUI even when --tui forces it")
+	}
 	if UseTUI(Options{NoTUI: true}, true) {
 		t.Fatal("--no-tui disables TUI")
 	}

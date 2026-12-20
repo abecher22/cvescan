@@ -163,6 +163,7 @@ func newFlagSet(f *flags, stderr io.Writer) *flag.FlagSet {
 	fs.SetOutput(stderr)
 	fs.BoolVar(&f.opts.JSONOut, "json", false, "print results as JSON")
 	fs.BoolVar(&f.opts.SARIFOut, "sarif", false, "print results as SARIF 2.1.0 (for code scanning platforms)")
+	fs.BoolVar(&f.opts.Fix, "fix", false, "print the upgrade commands for the findings and exit (nothing is executed)")
 	fs.StringVar(&f.opts.SBOM, "sbom", "", "export the installed-software inventory as an SBOM (spdx, cyclonedx)")
 	fs.BoolVar(&f.opts.Refresh, "refresh", false, "ignore cached NVD responses and re-fetch")
 	fs.BoolVar(&f.opts.All, "all", false, "include everything, not just the user-facing applications")
@@ -545,6 +546,9 @@ func validateOptions(opts scan.Options) error {
 	if opts.JSONOut && opts.SARIFOut {
 		return errors.New("choose one of --json or --sarif, not both")
 	}
+	if opts.Fix && (opts.JSONOut || opts.SARIFOut || opts.SBOM != "" || opts.Diff != "") {
+		return errors.New("choose one of --fix, --json, --sarif, --sbom, or --diff, not more")
+	}
 	if opts.SBOM != "" {
 		if err := validateSBOM(opts); err != nil {
 			return err
@@ -592,13 +596,16 @@ func saveHistory(result *report.Result, store *history.Store, noHistory, verbose
 }
 
 // writeResult prints the result in the format the flags ask for: SARIF
-// (--sarif), JSON (--json), or the plain table.
+// (--sarif), JSON (--json), the upgrade commands (--fix), or the plain
+// table.
 func writeResult(result *report.Result, opts scan.Options, w io.Writer) error {
 	switch {
 	case opts.SARIFOut:
 		return report.WriteSARIF(w, result)
 	case opts.JSONOut:
 		return report.WriteJSON(w, result, opts.Verbose)
+	case opts.Fix:
+		return remediate.WriteFix(w, result)
 	default:
 		report.WriteTable(w, result, opts.Verbose)
 		return nil

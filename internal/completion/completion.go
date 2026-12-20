@@ -30,6 +30,7 @@ type Flag struct {
 var Flags = []Flag{
 	{Name: "json", Desc: "print results as JSON"},
 	{Name: "sarif", Desc: "print results as SARIF 2.1.0"},
+	{Name: "fix", Desc: "print the upgrade commands for the findings and exit"},
 	{Name: "sbom", Desc: "export the installed-software inventory as an SBOM", Values: []string{"spdx", "cyclonedx"}},
 	{Name: "refresh", Desc: "ignore cached NVD responses and re-fetch"},
 	{Name: "all", Desc: "include everything, not just user-facing applications"},

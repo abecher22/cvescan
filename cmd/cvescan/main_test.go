@@ -126,6 +126,22 @@ func TestValidateOptions(t *testing.T) {
 		!strings.Contains(err.Error(), "--json") || !strings.Contains(err.Error(), "--sarif") {
 		t.Errorf("validateOptions(json+sarif) = %v, want the mutually-exclusive error", err)
 	}
+	// --fix is one of the outputs: it cannot ride along with another.
+	for _, opts := range []scan.Options{
+		{Fix: true, JSONOut: true},
+		{Fix: true, SARIFOut: true},
+		{Fix: true, SBOM: "spdx"},
+		{Fix: true, Diff: "prev.json"},
+	} {
+		if err := validateOptions(opts); err == nil ||
+			!strings.Contains(err.Error(), "--fix") {
+			t.Errorf("validateOptions(%+v) = %v, want the --fix exclusivity error", opts, err)
+		}
+	}
+	// --fix with --fail-on is allowed: the gate still applies.
+	if err := validateOptions(scan.Options{Fix: true, FailOn: "high"}); err != nil {
+		t.Errorf("validateOptions(fix+fail-on) = %v, want nil", err)
+	}
 	// An unknown severity band is rejected.
 	if err := validateOptions(scan.Options{FailOn: "urgent"}); err == nil {
 		t.Error("validateOptions(bad band) = nil, want an error")
@@ -227,6 +243,17 @@ func TestWriteResultRoutesFormat(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "CVE-1") || !strings.Contains(buf.String(), "2.1.0") {
 		t.Errorf("SARIF output missing expected content:\n%s", buf.String())
+	}
+
+	buf.Reset()
+	fixResult := &report.Result{Findings: []report.Finding{
+		{App: "openssl@3", AppVersion: "3.5.1", Source: "homebrew", CVEID: "CVE-1", Severity: "HIGH", Score: 7.5},
+	}}
+	if err := writeResult(fixResult, scan.Options{Fix: true}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "brew upgrade openssl@3") {
+		t.Errorf("--fix output missing the upgrade command:\n%s", buf.String())
 	}
 
 	buf.Reset()
@@ -535,6 +562,50 @@ func TestRunFailOnThreshold(t *testing.T) {
 	err := run(context.Background(), scan.Options{NoTUI: true, FailOn: "high"}, false, &stdout, &stderr)
 	if !errors.Is(err, errFailOnThreshold) {
 		t.Fatalf("err = %v, want errFailOnThreshold", err)
+	}
+}
+
+func TestRunMainFix(t *testing.T) {
+	// --fix prints the upgrade commands for the findings and exits 0. The
+	// unmanaged finding is counted, not listed.
+	headless(t)
+	stubScan(t, &report.Result{Findings: []report.Finding{
+		{App: "openssl@3", AppVersion: "3.5.1", Source: "homebrew", CVEID: "CVE-1", Severity: "HIGH", Score: 7.5},
+		{App: "Safari", AppVersion: "26.1", CVEID: "CVE-2", Severity: "CRITICAL", Score: 9.8},
+	}}, nil)
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{"--fix"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0\nstderr: %s", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "brew upgrade openssl@3") {
+		t.Errorf("output missing the upgrade command:\n%s", out)
+	}
+	if !strings.Contains(out, "1 of 2 active findings has a command") {
+		t.Errorf("output missing the coverage note:\n%s", out)
+	}
+	if !strings.Contains(out, "1 does not") {
+		t.Errorf("output missing the unmanaged note:\n%s", out)
+	}
+}
+
+func TestRunMainFixFailOn(t *testing.T) {
+	// --fix with --fail-on: the commands still print, and the gate still
+	// decides the exit code.
+	headless(t)
+	stubScan(t, &report.Result{Findings: []report.Finding{
+		{App: "openssl@3", AppVersion: "3.5.1", Source: "homebrew", CVEID: "CVE-1", Severity: "HIGH", Score: 7.5},
+	}}, nil)
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{"--fix", "--fail-on", "high"}, &stdout, &stderr)
+	if code != exitFailOn {
+		t.Fatalf("code = %d, want %d — the gate still applies", code, exitFailOn)
+	}
+	if !strings.Contains(stdout.String(), "brew upgrade openssl@3") {
+		t.Errorf("output missing the upgrade command:\n%s", stdout.String())
 	}
 }
 

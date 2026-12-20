@@ -177,6 +177,10 @@ go build -o bin/cvescan ./cmd/cvescan
 # SARIF 2.1.0 for code scanning platforms (GitHub, GitLab, …)
 ./bin/cvescan --sarif > results.sarif.json
 
+# The upgrade commands for the findings — what to run, per package
+# manager (nothing is executed)
+./bin/cvescan --fix
+
 # Plain table in a terminal
 ./bin/cvescan --no-tui
 
@@ -207,6 +211,7 @@ is piped) it falls back to a per-app progress list.
 | --- | --- | --- |
 | `--json` | off | Print results as JSON instead of a table |
 | `--sarif` | off | Print results as SARIF 2.1.0 instead of a table (mutually exclusive with `--json`) |
+| `--fix` | off | Print the upgrade commands for the findings and exit (mutually exclusive with the other outputs — see [Upgrade commands](#upgrade-commands)) |
 | `--sbom` | — | Export the installed-software inventory as an SBOM: `spdx` or `cyclonedx` (mutually exclusive with the other outputs — see [SBOM export](#sbom-export)) |
 | `--apps` | all | Comma-separated terms; only scan apps whose name contains one |
 | `--all` | off | Include everything, not just the user-facing applications |
@@ -385,6 +390,34 @@ empty or matches (case-insensitive). Entries past `expires` stop
 acknowledging but stay in the file until the next edit replaces or removes
 them. The TUI and `--ack` write entries scoped to the finding's app (or to
 `--ack-app`); an entry with no `app` covers the CVE everywhere.
+
+## Upgrade commands
+
+`--fix` prints the exact commands that upgrade the software behind the
+findings — one per line, deduplicated, worst findings first — and exits.
+The inventory names the package or formula manager that installed each
+piece of software, so the report is not "upgrade if the vendor has
+released a fix" but the command itself:
+
+```sh
+./bin/cvescan --fix
+
+cvescan — 3 upgrade commands
+
+brew upgrade openssl@3
+sudo apt-get install --only-upgrade libcurl4
+pip install --upgrade requests
+
+3 of 5 active findings have a command; 2 do not — app bundles, the built-in OS, and browser extensions are updated outside a package manager.
+Verify each command before running it.
+```
+
+The report covers Homebrew, dpkg, rpm, pacman, snap, flatpak, pip, npm,
+gem, cargo, and `go install`. App bundles, the built-in OS target, and
+browser extensions have no manager to upgrade through and are counted, not
+listed. Acknowledged findings are decided and left out. `--fix` is headless
+like the other outputs, works with `--load`, and never executes anything —
+verify each command before running it.
 
 ## SARIF output
 

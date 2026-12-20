@@ -50,6 +50,11 @@ type Options struct {
 	// writes the document instead of scanning for CVEs.
 	SBOM string
 
+	// Fix is the --fix mode: the run prints the upgrade commands for the
+	// findings instead of the normal report. It is headless, like the other
+	// output modes, and never executes anything.
+	Fix bool
+
 	Load       string
 	AppsFilter string
 	FailOn     string
@@ -327,11 +332,12 @@ type Event struct {
 }
 
 // UseTUI reports whether the interactive TUI should open: by default on a
-// terminal, unless --json, --sarif, --sbom, --no-tui, or --diff was given.
-// --tui forces it. A diff run is always headless: the comparison is a report,
-// not a session. An SBOM run is headless too: it exports a document.
+// terminal, unless --json, --sarif, --sbom, --fix, --no-tui, or --diff was
+// given. --tui forces it. A diff run is always headless: the comparison is a
+// report, not a session. An SBOM run is headless too: it exports a document.
+// A --fix run is headless: it prints commands, not a session.
 func UseTUI(opts Options, stdoutTTY bool) bool {
-	return !opts.JSONOut && !opts.SARIFOut && opts.SBOM == "" && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
+	return !opts.JSONOut && !opts.SARIFOut && opts.SBOM == "" && !opts.Fix && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
 }
 
 // Execute performs the full scan, reporting progress through emit (a nil
