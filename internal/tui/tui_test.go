@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/inventory"
 	"github.com/abecher22/cvescan/internal/nvd"
 	"github.com/abecher22/cvescan/internal/remediate"
@@ -192,7 +194,7 @@ func TestCursorMovement(t *testing.T) {
 func TestDetailContentIncludesFields(t *testing.T) {
 	f := sampleFindings()[0]
 	rules := []string{"Upgrade Safari past 18.1 if available."}
-	out, linkLine := detailContent(f, 80, 0, rules, nil)
+	out, linkLine := detailContent(f, 80, 0, rules, nil, "")
 	for _, want := range []string{"CVE-2026-0001", "CRITICAL", "Safari", "Published", "References", "https://example.org/1", "Recommendations", "Upgrade Safari"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("detail missing %q in:\n%s", want, out)
@@ -302,14 +304,14 @@ func TestDetailContentShowsExploitIntel(t *testing.T) {
 	f.InKEV = true
 	f.KEVDueDate = "2026-12-25"
 	f.EPSS = 0.87
-	out, _ := detailContent(f, 80, -1, nil, nil)
+	out, _ := detailContent(f, 80, -1, nil, nil, "")
 	for _, want := range []string{"Exploit intelligence", "confirmed exploited in the wild", "2026-12-25", "EPSS", "0.87"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("detail missing %q in:\n%s", want, out)
 		}
 	}
 	// An unenriched finding carries no exploit-intelligence section.
-	plain, _ := detailContent(sampleFindings()[1], 80, -1, nil, nil)
+	plain, _ := detailContent(sampleFindings()[1], 80, -1, nil, nil, "")
 	if strings.Contains(plain, "Exploit intelligence") {
 		t.Fatalf("unenriched detail should not show the section:\n%s", plain)
 	}
@@ -1233,5 +1235,247 @@ func TestFormatDuration(t *testing.T) {
 		if got := formatDuration(c.d); got != c.want {
 			t.Errorf("formatDuration(%v) = %q, want %q", c.d, got, c.want)
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Acknowledging CVEs
+// ---------------------------------------------------------------------------
+
+func TestAcknowledgeFlow(t *testing.T) {
+	// x opens the reason prompt for the selected finding; enter writes
+	// the acknowledgement, marks the finding, and the finished result's
+	// counts follow the decision.
+	var added []ack.Entry
+	oldAdd := ackAdd
+	ackAdd = func(e ack.Entry) ([]ack.Entry, error) {
+		added = append(added, e)
+		return []ack.Entry{e}, nil
+	}
+	t.Cleanup(func() { ackAdd = oldAdd })
+
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 100, 40
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m = updated.(tuiModel)
+	if !m.ackPrompt {
+		t.Fatal("x should open the acknowledgement prompt")
+	}
+	if !strings.Contains(m.ackReason.Prompt, "CVE-2026-0001") {
+		t.Fatalf("prompt = %q, want the CVE id", m.ackReason.Prompt)
+	}
+
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("no")})
+	m = updated.(tuiModel)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(tuiModel)
+
+	if m.ackPrompt {
+		t.Fatal("enter should close the prompt")
+	}
+	if len(added) != 1 || added[0].CVE != "CVE-2026-0001" ||
+		added[0].App != "Safari" || added[0].Reason != "no" {
+		t.Fatalf("added = %+v, want the selected finding with its reason", added)
+	}
+	if len(m.rows) == 0 || !m.rows[0].Acknowledged {
+		t.Fatalf("rows = %+v, want the finding marked", m.rows)
+	}
+	if !strings.Contains(m.note, "acknowledged CVE-2026-0001") {
+		t.Fatalf("note = %q", m.note)
+	}
+	if m.result == nil || m.result.Acknowledged != 1 {
+		t.Fatalf("result acknowledged = %+v, want 1", m.result)
+	}
+}
+
+func TestAcknowledgePromptCancel(t *testing.T) {
+	// esc cancels the prompt without writing anything.
+	called := false
+	oldAdd := ackAdd
+	ackAdd = func(ack.Entry) ([]ack.Entry, error) {
+		called = true
+		return nil, nil
+	}
+	t.Cleanup(func() { ackAdd = oldAdd })
+
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 100, 40
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m = updated.(tuiModel)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(tuiModel)
+
+	if called {
+		t.Fatal("esc should not write the acknowledgement")
+	}
+	if m.ackPrompt {
+		t.Fatal("esc should close the prompt")
+	}
+	if m.note != "acknowledge cancelled" {
+		t.Fatalf("note = %q", m.note)
+	}
+	if len(m.rows) == 0 || m.rows[0].Acknowledged {
+		t.Fatal("the finding should stay unmarked")
+	}
+}
+
+func TestAcknowledgeWriteFailureIsANote(t *testing.T) {
+	// A list that cannot be written is a note, not a crash: the finding
+	// stays unmarked and the session goes on.
+	oldAdd := ackAdd
+	ackAdd = func(ack.Entry) ([]ack.Entry, error) {
+		return nil, fmt.Errorf("disk full")
+	}
+	t.Cleanup(func() { ackAdd = oldAdd })
+
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 100, 40
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m = updated.(tuiModel)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(tuiModel)
+
+	if !strings.Contains(m.note, "acknowledge failed") {
+		t.Fatalf("note = %q", m.note)
+	}
+	if len(m.rows) == 0 || m.rows[0].Acknowledged {
+		t.Fatal("the finding should stay unmarked")
+	}
+}
+
+func TestUnacknowledgeFlow(t *testing.T) {
+	// x on an acknowledged finding removes its acknowledgement without a
+	// prompt: the entry is gone and the finding counts again.
+	var removedCVE, removedApp string
+	oldRemove := ackRemove
+	ackRemove = func(cve, app string) ([]ack.Entry, bool, error) {
+		removedCVE, removedApp = cve, app
+		return nil, true, nil
+	}
+	t.Cleanup(func() { ackRemove = oldRemove })
+
+	f := sampleFindings()[0]
+	f.Acknowledged = true
+	m := newTUIModel(&report.Result{Findings: []report.Finding{f}})
+	m.width, m.height = 100, 40
+	m.acks = []ack.Entry{{CVE: f.CVEID, App: f.App}}
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m = updated.(tuiModel)
+
+	if removedCVE != "CVE-2026-0001" || removedApp != "Safari" {
+		t.Fatalf("removed %s in %s", removedCVE, removedApp)
+	}
+	if m.ackPrompt {
+		t.Fatal("unacknowledging should not open the prompt")
+	}
+	if len(m.rows) == 0 || m.rows[0].Acknowledged {
+		t.Fatal("the finding should be unmarked")
+	}
+	if !strings.Contains(m.note, "removed") {
+		t.Fatalf("note = %q", m.note)
+	}
+	if m.result == nil || m.result.Acknowledged != 0 {
+		t.Fatalf("result acknowledged = %+v, want 0", m.result)
+	}
+}
+
+func TestAcknowledgeFromDetailPane(t *testing.T) {
+	// x works from the detail pane too: it addresses the same selected
+	// row, and the reason prompt keeps the keys from the detail pane —
+	// typing a reason and confirming writes the acknowledgement.
+	var added []ack.Entry
+	oldAdd := ackAdd
+	ackAdd = func(e ack.Entry) ([]ack.Entry, error) {
+		added = append(added, e)
+		return []ack.Entry{e}, nil
+	}
+	t.Cleanup(func() { ackAdd = oldAdd })
+
+	m := newTUIModel(&report.Result{Findings: sampleFindings()})
+	m.width, m.height = 100, 40
+	m.mode = tuiDetail
+	m.openDetail()
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m = updated.(tuiModel)
+	if !m.ackPrompt {
+		t.Fatal("x should open the prompt from the detail pane")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ok")})
+	m = updated.(tuiModel)
+	if m.ackReason.Value() != "ok" {
+		t.Fatalf("the prompt should keep typed keys, value = %q", m.ackReason.Value())
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(tuiModel)
+	if len(added) != 1 || added[0].CVE != "CVE-2026-0001" || added[0].Reason != "ok" {
+		t.Fatalf("added = %+v, want the selected finding with its reason", added)
+	}
+	if len(m.rows) == 0 || !m.rows[0].Acknowledged {
+		t.Fatal("the finding should be marked")
+	}
+}
+
+func TestEvDoneReMarksWithSessionAcks(t *testing.T) {
+	// A scan that finished after the list was read carries the flags as
+	// the scan saw them; the session's list re-marks its findings, so an
+	// acknowledge written mid-scan still shows when the scan lands.
+	m := newTUIModel(nil)
+	m.width, m.height = 100, 40
+	m.acks = []ack.Entry{{CVE: "CVE-2026-0001", App: "Safari"}}
+	updated, _ := m.Update(scanMsg{seq: m.scanSeq, ev: scan.Event{Kind: scan.EvDone,
+		Result: &report.Result{Findings: sampleFindings()}}})
+	m = updated.(tuiModel)
+	if len(m.rows) == 0 || !m.rows[0].Acknowledged {
+		t.Fatalf("rows = %+v, want the Safari finding marked", m.rows)
+	}
+	if m.result == nil || m.result.Acknowledged != 1 {
+		t.Fatalf("result acknowledged = %+v, want 1", m.result)
+	}
+}
+
+func TestViewMarksAcknowledged(t *testing.T) {
+	// An acknowledged row carries a checkmark in the CVE column, and the
+	// header tally counts the decided findings.
+	f := sampleFindings()[0]
+	f.Acknowledged = true
+	m := newTUIModel(&report.Result{Findings: []report.Finding{f}})
+	m.width, m.height = 120, 40
+	view := m.View()
+	if !strings.Contains(view, "✓") {
+		t.Fatalf("view missing the acked marker:\n%s", view)
+	}
+	if !strings.Contains(view, "1 acked") {
+		t.Fatalf("view missing the acked tally:\n%s", view)
+	}
+}
+
+func TestDetailContentShowsAck(t *testing.T) {
+	// The detail pane carries the acknowledgement: when, why, and until
+	// when.
+	f := sampleFindings()[0]
+	f.Acknowledged = true
+	out, _ := detailContent(f, 80, -1, nil, nil, "acknowledged 2026-12-19 — not reachable (expires 2027-01-01)")
+	if !strings.Contains(out, "Ack") || !strings.Contains(out, "not reachable") ||
+		!strings.Contains(out, "expires 2027-01-01") {
+		t.Fatalf("detail content missing the acknowledgement:\n%s", out)
+	}
+}
+
+func TestAckNoteText(t *testing.T) {
+	// The note renders the stamp, the reason, and the expiry as given;
+	// missing pieces are simply left out.
+	got := ackNoteText(ack.Entry{
+		Acknowledged: "2026-12-19T14:03:00Z",
+		Reason:       "not reachable",
+		Expires:      "2027-01-01",
+	})
+	if got != "acknowledged 2026-12-19 — not reachable (expires 2027-01-01)" {
+		t.Fatalf("ackNoteText = %q", got)
+	}
+	got = ackNoteText(ack.Entry{})
+	if got != "acknowledged" {
+		t.Fatalf("ackNoteText = %q, want the bare stamp", got)
 	}
 }

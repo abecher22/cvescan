@@ -23,7 +23,9 @@ const sarifSchema = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/mast
 // fingerprint platforms dedupe across uploads with. Findings without a CVE
 // ID (an OSV record with no CVE alias) keep their own ID as the rule. Scan
 // targets that failed to scan are reported as run-level notifications, so
-// an incomplete scan is visible to the platform too.
+// an incomplete scan is visible to the platform too. Acknowledged findings
+// are not reported — a platform would keep them open as alerts — and a
+// run-level notification carries the exclusion's count.
 func WriteSARIF(w io.Writer, r *Result) error {
 	doc := sarifDocument{
 		Schema:  sarifSchema,
@@ -39,12 +41,31 @@ func WriteSARIF(w io.Writer, r *Result) error {
 	}
 	run := &doc.Runs[0]
 	ruleIndex := make(map[string]int, len(r.Findings))
+	acked := 0
 	for _, f := range r.Findings {
+		if f.Acknowledged {
+			// An acknowledged finding is decided on this machine:
+			// it is not reported to the platform, which would keep
+			// it open as an alert. The run-level notification below
+			// keeps the exclusion visible.
+			acked++
+			continue
+		}
 		if _, ok := ruleIndex[f.CVEID]; !ok {
 			ruleIndex[f.CVEID] = len(run.Tool.Driver.Rules)
 			run.Tool.Driver.Rules = append(run.Tool.Driver.Rules, sarifRuleFor(f))
 		}
 		run.Results = append(run.Results, sarifResultFor(f))
+	}
+	if acked > 0 {
+		noun := "findings"
+		if acked == 1 {
+			noun = "finding"
+		}
+		run.Notifications = append(run.Notifications, sarifNotification{
+			Level:   "note",
+			Message: sarifMessage{Text: fmt.Sprintf("%d %s acknowledged and not reported", acked, noun)},
+		})
 	}
 	for _, e := range r.Errors {
 		target := e.App

@@ -127,7 +127,8 @@ breaks them down by severity band — e.g. `12 CVEs · 2C 5H 3M 2L`. With a
 filter active, the tally counts the matching findings instead, shown against
 the whole — `3 of 12 CVEs · …` — so the filtered view never reads as the
 system. The score itself stays system-wide: it is the machine's risk, not
-the filtered subset's.
+the filtered subset's. Acknowledged findings never anchor the score — they
+are decided — and the tally counts them separately (`· 1 acked`).
 
 ## Exploit intelligence
 
@@ -267,6 +268,9 @@ beats `nvd_api_key` in the file. The `ai` keys are exported into the
 environment the AI client reads, so `CVESCAN_AI_PROVIDER` and the provider's
 model variable still win over them.
 
+The CVE acknowledgement list ([see below](#acknowledging-cves)) lives in the
+same directory as `acknowledged.yaml`.
+
 ## Shell completion
 
 `--completion SHELL` prints a completion script for `bash`, `zsh`, or `fish`
@@ -326,6 +330,43 @@ are plain `--json` results, so they work anywhere a saved baseline does.
 A `--load` session replays a file that is already on disk and does not
 extend the history; `--no-history` skips saving a scan entirely.
 
+## Acknowledging CVEs
+
+A CVE you have decided to accept — not reachable in your configuration,
+waiting on a vendor release, covered by a compensating control — can be
+**acknowledged** instead of re-triaged every scan. An acknowledged finding
+stays visible, marked, but drops out of the risk score, the summary, the
+`--fail-on` gate, and the SARIF output:
+
+```sh
+./bin/cvescan --fail-on high    # an acknowledged HIGH no longer fails the gate
+```
+
+In the TUI, press **`x`** on a finding to acknowledge it (a prompt asks
+for an optional reason; `enter` saves, `esc` cancels), and press **`x`**
+again to remove the acknowledgement. Acknowledged rows render dimmed with
+a ✓ beside the CVE, the header tally counts them, and the detail pane
+shows when, why, and until when each was recorded.
+
+The list lives in a YAML file next to the config file —
+`~/Library/Application Support/cvescan/acknowledged.yaml` on a Mac,
+`~/.config/cvescan/acknowledged.yaml` on Linux — and can be hand-edited;
+`--clean-cache` keeps it, like the scan history:
+
+```yaml
+- cve: CVE-2021-44228
+  app: Log4j            # optional: scope the entry to one app; empty covers all
+  reason: not reachable in our configuration
+  expires: 2027-01-01   # optional: the entry stops acknowledging on this date
+  acknowledged: 2026-12-19T14:03:00Z
+```
+
+A finding is suppressed when its CVE matches and the entry's `app` is
+empty or matches (case-insensitive). Entries past `expires` stop
+acknowledging but stay in the file until the next edit replaces or removes
+them. The TUI writes entries scoped to the finding's app; a hand-written
+entry with no `app` covers the CVE everywhere.
+
 ## SARIF output
 
 `--sarif` prints the scan as a [SARIF 2.1.0](https://sarifspecs.info/)
@@ -340,7 +381,9 @@ Each result also carries a `partialFingerprints` value — a stable hash of
 the CVE, the app, and its version — so code scanning platforms dedupe
 findings across uploads instead of re-reporting everything as new. Scan
 targets that failed to scan ride along as run-level `notifications`, so an
-incomplete scan is visible to the platform too.
+incomplete scan is visible to the platform too. Acknowledged findings are
+not reported — a platform would keep them open as alerts forever — and a
+run-level `notification` carries the exclusion's count.
 
 ```sh
 # Scan and upload to GitHub code scanning
@@ -651,7 +694,9 @@ output is piped.
 
 The main pane is the table of CVE findings, with severity color-coded
 (CRITICAL magenta, HIGH red, MEDIUM yellow, LOW blue); a finding the CISA
-catalog confirms is exploited in the wild carries a ⚡ beside its CVE.
+catalog confirms is exploited in the wild carries a ⚡ beside its CVE, and
+an acknowledged one carries a ✓ and renders dimmed (see
+[Acknowledging CVEs](#acknowledging-cves)).
 Pressing `enter` (or `d`) on a row opens a detail pane with everything the
 scan kept about that CVE: affected app and version, affected range,
 published/modified dates, CVSS score, vector, and version, an Exploit
@@ -685,6 +730,7 @@ Keys (k9s conventions):
 | `R` | rescan from scratch (cancels a scan in progress) |
 | `r` | resume an interrupted scan from its checkpoint |
 | `enter` / `d` | open CVE details |
+| `x` | acknowledge the selected CVE (prompt for an optional reason); `x` again removes it |
 | `y` | yank the selected CVE as JSON (system clipboard) |
 | `?` | help |
 | `esc` | clear the filter; go back from details/help/software |
@@ -782,7 +828,9 @@ packaged version, so a backported fix clears the package.
 Without `--fail-on`, a successful scan always exits `0`, findings or not.
 With it, the threshold is checked on whatever result the run ends with — a
 fresh scan or a `--load`ed file — and applies to TUI sessions too: quitting
-the TUI still exits with the code the findings earned.
+the TUI still exits with the code the findings earned. Acknowledged
+findings ([see below](#acknowledging-cves)) never fail the gate: they are
+decided, not outstanding.
 
 ## Development
 

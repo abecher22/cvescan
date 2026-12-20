@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/cache"
 	"github.com/abecher22/cvescan/internal/distro"
 	"github.com/abecher22/cvescan/internal/extensions"
@@ -427,6 +428,11 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		enrichExploits(ctx, result, opts, emit)
 	}
 
+	// Acknowledgements: findings the user has acknowledged on this machine
+	// are marked and drop out of the risk score, the summary, and the
+	// --fail-on gate.
+	applyAcknowledgements(result, emit)
+
 	// The pool finishes targets in completion order; sorting the skipped
 	// names keeps --json and verbose output deterministic run to run.
 	sort.SliceStable(result.Skipped, func(i, j int) bool {
@@ -753,6 +759,24 @@ func enrichExploits(ctx context.Context, result *report.Result, opts Options, em
 	}
 	if kevCount > 0 {
 		emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: %d finding(s) are in the CISA KEV catalog — known exploited in the wild", kevCount)})
+	}
+}
+
+// loadAcks reads the acknowledgement list. It is a var so tests can stub it
+// without touching the user's config directory.
+var loadAcks = ack.Load
+
+// applyAcknowledgements marks the findings the acknowledgement list covers
+// and reports how many it suppressed. A list that cannot be read is a
+// warning, not a failed run: the findings stand, unmarked.
+func applyAcknowledgements(result *report.Result, emit func(Event)) {
+	entries, err := loadAcks()
+	if err != nil {
+		emit(Event{Kind: EvNote, Text: fmt.Sprintf("warning: the acknowledgement list could not be read: %v", err)})
+		return
+	}
+	if n := report.MarkAcknowledged(result.Findings, entries); n > 0 {
+		emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: %d finding(s) acknowledged — suppressed from the risk score and --fail-on", n)})
 	}
 }
 

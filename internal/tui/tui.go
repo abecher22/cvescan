@@ -10,9 +10,9 @@ package tui
 // toggle.
 //
 // Keys follow k9s conventions: j/k to move, g/G to the ends, / to filter,
-// enter or d for details, a for AI remediation tips, y to yank, s for the
-// software screen, R to rescan, r to resume an interrupted scan, ? for
-// help, q to quit.
+// enter or d for details, a for AI remediation tips, x to acknowledge a
+// CVE, y to yank, s for the software screen, R to rescan, r to resume an
+// interrupted scan, ? for help, q to quit.
 //
 // The package is split by concern: model.go holds the state and the shared
 // list window, update.go the message and key handling, view.go the screen
@@ -38,10 +38,22 @@ func Run(ctx context.Context, opts scan.Options, initial *report.Result) (*repor
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	// The acknowledgement list rides into the session before the model is
+	// built: a loaded result is re-marked with the decisions as they stand
+	// now, and the x key works against the same list. A list that cannot be
+	// read is a warning, not a failed session: the loaded result keeps the
+	// flags it was saved with.
+	entries, ackErr := ackLoad()
+	if ackErr == nil && initial != nil {
+		report.MarkAcknowledged(initial.Findings, entries)
+		initial.Summarize()
+	}
+
 	m := newTUIModel(initial)
 	m.scanOpts = opts
 	m.baseCtx = ctx
 	m.mode = tuiIntro
+	m.acks = entries
 	// One enumeration pass runs in the background from startup and feeds
 	// both the scan and the software screen; Init() arms it. The scan
 	// itself starts when the enumeration lands.
@@ -50,6 +62,9 @@ func Run(ctx context.Context, opts scan.Options, initial *report.Result) (*repor
 		m.note = "enumerating installed software…"
 	} else {
 		m.note = fmt.Sprintf("loaded %s — %d findings", opts.Load, len(initial.Findings))
+	}
+	if ackErr != nil {
+		m.note = fmt.Sprintf("warning: the acknowledgement list could not be read: %v", ackErr)
 	}
 
 	p := tea.NewProgram(m, tea.WithAltScreen())

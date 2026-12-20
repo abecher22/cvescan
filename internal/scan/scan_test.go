@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/cache"
 	"github.com/abecher22/cvescan/internal/extensions"
 	"github.com/abecher22/cvescan/internal/intel"
@@ -252,12 +253,112 @@ func TestExecuteEnrichFailuresAreNotes(t *testing.T) {
 	}
 }
 
+func TestExecuteMarksAcknowledged(t *testing.T) {
+	// The acknowledgement list marks the findings it covers: the marked
+	// finding stays in the result, flagged, and the run says so.
+	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
+		return outcome{findings: []report.Finding{
+			{App: tg.Name, CVEID: "CVE-2021-44228", Severity: "CRITICAL", Score: 9.8},
+			{App: tg.Name, CVEID: "CVE-2020-9999", Severity: "HIGH", Score: 7.5},
+		}}, nil
+	})
+	stubIntel(t, intel.Lookup{})
+	old := loadAcks
+	loadAcks = func() ([]ack.Entry, error) {
+		return []ack.Entry{{CVE: "CVE-2021-44228", App: "Log4j", Reason: "not reachable"}}, nil
+	}
+	t.Cleanup(func() { loadAcks = old })
+
+	var notes []string
+	result, err := Execute(context.Background(), Options{
+		Inventory:    &inventory.Bundle{Apps: []inventory.App{{Name: "Log4j", Version: "2.14", Path: "/Applications/Log4j.app"}}},
+		NoOS:         true,
+		NoExtensions: true,
+	}, func(e Event) {
+		if e.Kind == EvNote {
+			notes = append(notes, e.Text)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Findings) != 2 {
+		t.Fatalf("findings = %+v, want both (acknowledged findings stay listed)", result.Findings)
+	}
+	byID := map[string]report.Finding{}
+	for _, f := range result.Findings {
+		byID[f.CVEID] = f
+	}
+	if !byID["CVE-2021-44228"].Acknowledged {
+		t.Fatal("CVE-2021-44228 should be marked acknowledged")
+	}
+	if byID["CVE-2020-9999"].Acknowledged {
+		t.Fatal("CVE-2020-9999 is not on the list and must stay unmarked")
+	}
+	if result.Acknowledged != 1 {
+		t.Fatalf("acknowledged count = %d, want 1", result.Acknowledged)
+	}
+	if result.Summary["CRITICAL"] != 0 || result.Summary["HIGH"] != 1 {
+		t.Fatalf("summary = %#v, want the acknowledged critical excluded", result.Summary)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "1 finding(s) acknowledged") {
+		t.Fatalf("notes = %v, want the suppression note", notes)
+	}
+}
+
+func TestExecuteAckListFailureIsANote(t *testing.T) {
+	// A list that cannot be read is a warning, not a failed run: the
+	// findings stand, unmarked.
+	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
+		return outcome{findings: []report.Finding{
+			{App: tg.Name, CVEID: "CVE-2021-44228", Severity: "CRITICAL", Score: 9.8},
+		}}, nil
+	})
+	stubIntel(t, intel.Lookup{})
+	old := loadAcks
+	loadAcks = func() ([]ack.Entry, error) {
+		return nil, fmt.Errorf("parsing the acknowledgement list: bad yaml")
+	}
+	t.Cleanup(func() { loadAcks = old })
+
+	var notes []string
+	result, err := Execute(context.Background(), Options{
+		Inventory:    &inventory.Bundle{Apps: []inventory.App{{Name: "Log4j", Version: "2.14", Path: "/Applications/Log4j.app"}}},
+		NoOS:         true,
+		NoExtensions: true,
+	}, func(e Event) {
+		if e.Kind == EvNote {
+			notes = append(notes, e.Text)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Findings) != 1 || result.Findings[0].Acknowledged {
+		t.Fatalf("findings = %+v, want the unmarked finding", result.Findings)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "acknowledgement list could not be read") {
+		t.Fatalf("notes = %v, want the warning", notes)
+	}
+}
+
 // stubOSVQueries replaces the OSV query step for the duration of the test.
 func stubOSVQueries(t *testing.T, fn func(ctx context.Context, client *osv.Client, ecosystem, name, version string) ([]osv.Vuln, error)) {
 	t.Helper()
 	old := osvQueryFn
 	osvQueryFn = fn
 	t.Cleanup(func() { osvQueryFn = old })
+}
+
+// stubIntel replaces the exploit-intelligence step with a canned lookup, so
+// a test never touches the KEV or EPSS endpoints.
+func stubIntel(t *testing.T, lookup intel.Lookup) {
+	t.Helper()
+	old := intelLookup
+	intelLookup = func(context.Context, bool, time.Duration, []string) intel.Lookup {
+		return lookup
+	}
+	t.Cleanup(func() { intelLookup = old })
 }
 
 func TestCPEAccepted(t *testing.T) {

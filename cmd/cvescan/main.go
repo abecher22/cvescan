@@ -33,6 +33,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/cache"
 	"github.com/abecher22/cvescan/internal/completion"
 	"github.com/abecher22/cvescan/internal/config"
@@ -65,6 +66,7 @@ var (
 	listBundle       = inventory.ListBundle
 	cleanCache       = cache.Clean
 	pruneCache       = cache.PruneStale
+	loadAcks         = ack.Load
 )
 
 func main() {
@@ -323,6 +325,7 @@ func run(ctx context.Context, opts scan.Options, noHistory bool, stdout, stderr 
 		if err != nil {
 			return err
 		}
+		applyLoadedAcks(result, stderr)
 		if err := attachDiff(result, opts); err != nil {
 			return err
 		}
@@ -503,14 +506,18 @@ func validateFailOn(band string) error {
 }
 
 // failOnExit reports whether the result holds a finding at or above the
-// --fail-on severity band. A threshold hit is wrapped in
-// errFailOnThreshold so main can exit distinctly from a failed run.
+// --fail-on severity band. Acknowledged findings never fail the gate: they
+// are decided. A threshold hit is wrapped in errFailOnThreshold so main can
+// exit distinctly from a failed run.
 func failOnExit(result *report.Result, band string) error {
 	if band == "" || result == nil {
 		return nil
 	}
 	hits := 0
 	for _, f := range result.Findings {
+		if f.Acknowledged {
+			continue
+		}
 		if report.SeverityAtLeast(f.Severity, band) {
 			hits++
 		}
@@ -520,4 +527,22 @@ func failOnExit(result *report.Result, band string) error {
 	}
 	return fmt.Errorf("%w — %d finding(s) at or above %s severity",
 		errFailOnThreshold, hits, strings.ToUpper(band))
+}
+
+// applyLoadedAcks re-derives the acknowledgement flags of a loaded result
+// from the current acknowledgement list, so a replayed result reports the
+// decisions as they stand now rather than as they stood when it was saved.
+// A list that cannot be read is a warning, not a failed run: the result
+// keeps the flags it was saved with.
+func applyLoadedAcks(result *report.Result, stderr io.Writer) {
+	if result == nil {
+		return
+	}
+	entries, err := loadAcks()
+	if err != nil {
+		fmt.Fprintln(stderr, "cvescan: warning: the acknowledgement list could not be read:", err)
+		return
+	}
+	report.MarkAcknowledged(result.Findings, entries)
+	result.Summarize()
 }

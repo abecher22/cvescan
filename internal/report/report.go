@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/nvd"
 	"github.com/abecher22/cvescan/internal/severity"
 	"github.com/abecher22/cvescan/internal/util"
@@ -49,6 +50,10 @@ type Finding struct {
 	// (0-1) that the CVE is exploited in the wild within 30 days; 0 when
 	// no score is published.
 	EPSS float64 `json:"epss,omitempty"`
+	// Acknowledged marks a finding the user has acknowledged on this
+	// machine: it stays in the report, marked, but drops out of the risk
+	// score, the summary, the --fail-on gate, and the SARIF output.
+	Acknowledged bool `json:"acked,omitempty"`
 }
 
 // TargetError records a scan target that could not be scanned — an NVD
@@ -78,6 +83,10 @@ type Result struct {
 	// is incomplete: those targets were never checked, not
 	// checked-and-clean.
 	Errors []TargetError `json:"errors,omitempty"`
+	// Acknowledged is the number of findings the user has acknowledged:
+	// they are listed in Findings (marked) but excluded from the summary,
+	// the risk score, the --fail-on gate, and the SARIF output.
+	Acknowledged int `json:"acknowledged,omitempty"`
 	// Diff is set when the run compared this scan against a previous one
 	// (--diff). It is omitted otherwise, and is not carried over when a
 	// saved result is loaded — the diff belongs to the run that computed
@@ -242,10 +251,41 @@ func SortFindings(findings []Finding) {
 
 func (r *Result) Summarize() {
 	r.Summary = make(map[string]int)
+	r.Acknowledged = 0
 	for _, f := range r.Findings {
+		if f.Acknowledged {
+			// An acknowledged finding is decided: it never counts
+			// toward the summary or the risk score.
+			r.Acknowledged++
+			continue
+		}
 		r.Summary[f.Severity]++
 	}
 	r.Risk = AssessRisk(r.Findings)
+}
+
+// MarkAcknowledged stamps the findings the acknowledgement list covers and
+// reports how many it marked. An entry acknowledges a finding when its CVE
+// matches and its app is empty or matches; an expired entry acknowledges
+// nothing. The flags are re-derived from the list, so a finding whose entry
+// was removed is unmarked again.
+func MarkAcknowledged(findings []Finding, entries []ack.Entry) int {
+	now := time.Now()
+	marked := 0
+	for i := range findings {
+		f := &findings[i]
+		f.Acknowledged = false
+		for _, e := range entries {
+			if e.Matches(f.CVEID, f.App, now) {
+				f.Acknowledged = true
+				break
+			}
+		}
+		if f.Acknowledged {
+			marked++
+		}
+	}
+	return marked
 }
 
 // assessRisk computes the system's overall risk from its findings, using
@@ -260,16 +300,22 @@ func (r *Result) Summarize() {
 //   - The level is the CVSS qualitative band of that worst finding:
 //     CRITICAL >= 9.0, HIGH >= 7.0, MEDIUM >= 4.0, LOW > 0, NONE = 0.
 //
-// With no findings the system scores 0 / NONE.
+// Acknowledged findings never anchor the risk: they are decided, so the
+// score answers "what is left to act on". With no active findings the system
+// scores 0 / NONE.
 func AssessRisk(findings []Finding) RiskAssessment {
-	if len(findings) == 0 {
-		return RiskAssessment{Score: 0, Level: "NONE"}
-	}
-	worst := findings[0]
-	for _, f := range findings[1:] {
-		if f.Score > worst.Score {
+	var worst *Finding
+	for i := range findings {
+		f := &findings[i]
+		if f.Acknowledged {
+			continue
+		}
+		if worst == nil || f.Score > worst.Score {
 			worst = f
 		}
+	}
+	if worst == nil {
+		return RiskAssessment{Score: 0, Level: "NONE"}
 	}
 	score := worst.Score * 10
 	if score > 100 {
@@ -294,7 +340,11 @@ func WriteTable(w io.Writer, r *Result, verbose bool) {
 	if r.OSVersion != "" {
 		osSeg = r.OSVersion + " | "
 	}
-	fmt.Fprintf(w, "%s%d apps scanned%s | %d findings\n\n", osSeg, r.AppsScanned, extSeg, len(r.Findings))
+	ackedSeg := ""
+	if r.Acknowledged > 0 {
+		ackedSeg = fmt.Sprintf(" | %d acknowledged", r.Acknowledged)
+	}
+	fmt.Fprintf(w, "%s%d apps scanned%s | %d findings%s\n\n", osSeg, r.AppsScanned, extSeg, len(r.Findings), ackedSeg)
 
 	if len(r.Findings) == 0 {
 		fmt.Fprintln(w, "No known CVEs matched the installed software.")
@@ -311,8 +361,14 @@ func WriteTable(w io.Writer, r *Result, verbose bool) {
 		fmt.Fprintf(w, "%-8s  %5s  %-*s  %-*s  %-16s  %s\n",
 			"SEVERITY", "SCORE", appW, "APP", verW, "VERSION", "CVE", "AFFECTED")
 		for _, f := range r.Findings {
-			fmt.Fprintf(w, "%-8s  %5.1f  %-*s  %-*s  %-16s  %s\n",
-				f.Severity, f.Score, appW, f.App, verW, f.AppVersion, f.CVEID, f.AffectedRange)
+			// An acknowledged finding stays in the table, marked:
+			// it is decided, not hidden.
+			acked := ""
+			if f.Acknowledged {
+				acked = "  [acked]"
+			}
+			fmt.Fprintf(w, "%-8s  %5.1f  %-*s  %-*s  %-16s  %s%s\n",
+				f.Severity, f.Score, appW, f.App, verW, f.AppVersion, f.CVEID, f.AffectedRange, acked)
 			if f.Description != "" {
 				fmt.Fprintf(w, "          %s\n", util.TruncateWords(f.Description, 100))
 			}
@@ -327,6 +383,14 @@ func WriteTable(w io.Writer, r *Result, verbose bool) {
 			}
 		}
 		fmt.Fprintf(w, "\nSummary: %s\n", strings.Join(parts, ", "))
+	}
+	if r.Acknowledged > 0 {
+		noun := "findings"
+		if r.Acknowledged == 1 {
+			noun = "finding"
+		}
+		fmt.Fprintf(w, "%d %s acknowledged — excluded from the risk score and --fail-on\n",
+			r.Acknowledged, noun)
 	}
 	if len(r.Skipped) > 0 {
 		fmt.Fprintf(w, "%d items had no matching CPE in the NVD dictionary.\n", len(r.Skipped))

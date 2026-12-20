@@ -315,3 +315,58 @@ func TestSarifReportsScanErrorsAsNotifications(t *testing.T) {
 		t.Errorf("second notification = %q", notes[1].Message.Text)
 	}
 }
+
+func TestWriteSARIFFiltersAcknowledged(t *testing.T) {
+	// An acknowledged finding is not reported to the platform — it would
+	// keep the alert open forever — and a run-level notification carries
+	// the exclusion's count.
+	r := &Result{Findings: []Finding{
+		sarifFinding("Safari", "26.1", "CVE-1", "CRITICAL", 9.8),
+		sarifFinding("Chrome", "131", "CVE-2", "HIGH", 8.8),
+	}}
+	r.Findings[1].Acknowledged = true
+	r.Summarize()
+
+	var buf bytes.Buffer
+	if err := WriteSARIF(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+
+	var doc struct {
+		Runs []struct {
+			Tool struct {
+				Driver struct {
+					Rules []struct {
+						ID string `json:"id"`
+					} `json:"rules"`
+				} `json:"driver"`
+			} `json:"tool"`
+			Results []struct {
+				RuleID string `json:"ruleId"`
+			} `json:"results"`
+			Notifications []struct {
+				Level   string `json:"level"`
+				Message struct {
+					Text string `json:"text"`
+				} `json:"message"`
+			} `json:"notifications"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatalf("output is not valid JSON: %v\n%s", err, buf.String())
+	}
+	run := doc.Runs[0]
+	if len(run.Results) != 1 || run.Results[0].RuleID != "CVE-1" {
+		t.Fatalf("results = %+v, want the unacknowledged finding only", run.Results)
+	}
+	if len(run.Tool.Driver.Rules) != 1 || run.Tool.Driver.Rules[0].ID != "CVE-1" {
+		t.Fatalf("rules = %+v, want the CVE-1 rule only", run.Tool.Driver.Rules)
+	}
+	if len(run.Notifications) != 1 {
+		t.Fatalf("notifications = %+v, want one", run.Notifications)
+	}
+	n := run.Notifications[0]
+	if n.Level != "note" || !strings.Contains(n.Message.Text, "1 finding acknowledged") {
+		t.Fatalf("notification = %+v, want the acknowledged count", n)
+	}
+}

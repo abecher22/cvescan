@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/inventory"
 	"github.com/abecher22/cvescan/internal/report"
 	"github.com/abecher22/cvescan/internal/scan"
@@ -123,6 +125,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.filter.Width = max(8, m.width-4)
 		m.swFilter.Width = max(8, m.width-4)
+		m.ackReason.Width = max(8, m.width-4)
 		if m.mode == tuiDetail && len(m.rows) > 0 && m.nav.cursor < len(m.rows) {
 			m.refreshDetail(false)
 		}
@@ -212,6 +215,13 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // ---------------------------------------------------------------------------
 
 func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// The acknowledgement reason prompt owns every key until answered,
+	// from the list and the detail pane alike — it is checked before the
+	// pane dispatch so the prompt keeps the keys in both.
+	if m.ackPrompt {
+		return m.handleAckPromptKey(msg)
+	}
+
 	switch m.mode {
 	case tuiIntro:
 		return m.handleIntroKey(msg)
@@ -248,11 +258,7 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.filter.Focus()
 	case "esc":
 		if m.filterText != "" {
-			m.filterText = ""
-			m.filter.SetValue("")
-			m.rebuildRows()
-			m.nav.gotoTop()
-			m.note = "filter cleared"
+			m.clearFilter()
 		}
 		return m, nil
 	case "j", "down":
@@ -284,6 +290,8 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.note = "no interrupted scan to resume"
 		}
+	case "x":
+		return m.toggleAcknowledge()
 	case "y":
 		return m.yankSelected()
 	case "S":
@@ -320,6 +328,105 @@ func (m tuiModel) answerResumePrompt(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.note = "resume cancelled"
 	}
 	return m, nil
+}
+
+// ---------------------------------------------------------------------------
+// Acknowledging CVEs
+// ---------------------------------------------------------------------------
+
+// toggleAcknowledge is the x key: it acknowledges the selected finding —
+// opening the reason prompt — or removes the acknowledgement when the
+// finding is already acknowledged. It works from the list and the detail
+// pane alike; both address the same selected row.
+func (m tuiModel) toggleAcknowledge() (tea.Model, tea.Cmd) {
+	if len(m.rows) == 0 || m.nav.cursor >= len(m.rows) {
+		return m, nil
+	}
+	f := m.rows[m.nav.cursor]
+	if f.Acknowledged {
+		return m.unacknowledge(f)
+	}
+	// The reason prompt owns every key until it is answered; enter
+	// acknowledges with the reason typed (or none), esc cancels.
+	m.ackPrompt = true
+	m.ackReason.SetValue("")
+	m.ackReason.Prompt = fmt.Sprintf("ack %s: ", f.CVEID)
+	return m, m.ackReason.Focus()
+}
+
+// handleAckPromptKey feeds the reason prompt: enter acknowledges the
+// selected finding with the reason typed, esc cancels, ctrl+c quits, and
+// every other key goes to the input.
+func (m tuiModel) handleAckPromptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "enter":
+		m.ackPrompt = false
+		m.ackReason.Blur()
+		return m.acknowledgeSelected(strings.TrimSpace(m.ackReason.Value()))
+	case "esc":
+		m.ackPrompt = false
+		m.ackReason.Blur()
+		m.note = "acknowledge cancelled"
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.ackReason, cmd = m.ackReason.Update(msg)
+	return m, cmd
+}
+
+// acknowledgeSelected writes the acknowledgement of the selected finding to
+// the list and re-marks what it suppresses.
+func (m tuiModel) acknowledgeSelected(reason string) (tea.Model, tea.Cmd) {
+	if len(m.rows) == 0 || m.nav.cursor >= len(m.rows) {
+		return m, nil
+	}
+	f := m.rows[m.nav.cursor]
+	entries, err := ackAdd(ack.Entry{CVE: f.CVEID, App: f.App, Reason: reason})
+	if err != nil {
+		m.note = fmt.Sprintf("acknowledge failed: %v", err)
+		return m, nil
+	}
+	m.acks = entries
+	m.applyAcks()
+	m.note = fmt.Sprintf("acknowledged %s — suppressed from the risk score and --fail-on", f.CVEID)
+	if m.mode == tuiDetail {
+		m.refreshDetail(false)
+	}
+	return m, nil
+}
+
+// unacknowledge removes the entries acknowledging the finding — the ones
+// scoped to its app and any written for every app — and re-marks the list.
+func (m tuiModel) unacknowledge(f report.Finding) (tea.Model, tea.Cmd) {
+	entries, removed, err := ackRemove(f.CVEID, f.App)
+	if err != nil {
+		m.note = fmt.Sprintf("could not update the acknowledgement list: %v", err)
+		return m, nil
+	}
+	m.acks = entries
+	m.applyAcks()
+	if removed {
+		m.note = fmt.Sprintf("acknowledgement of %s removed — it counts toward the risk score again", f.CVEID)
+	} else {
+		m.note = fmt.Sprintf("no acknowledgement found for %s", f.CVEID)
+	}
+	if m.mode == tuiDetail {
+		m.refreshDetail(false)
+	}
+	return m, nil
+}
+
+// applyAcks re-derives the acknowledgement flags of the findings against the
+// current list, refreshes the rows, and re-summarizes a finished result so
+// the risk readout and the counts follow the decision.
+func (m *tuiModel) applyAcks() {
+	report.MarkAcknowledged(m.findings, m.acks)
+	m.rebuildRows()
+	if m.result != nil {
+		m.result.Summarize()
+	}
 }
 
 // setSort sorts the findings list by key. Pressing the active key again
@@ -422,6 +529,8 @@ func (m tuiModel) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.detail.GotoTop()
 	case "G":
 		m.detail.GotoBottom()
+	case "x":
+		return m.toggleAcknowledge()
 	case "y":
 		return m.yankSelected()
 	}
@@ -705,6 +814,13 @@ func (m tuiModel) handleScanEvent(e scan.Event) (tea.Model, tea.Cmd) {
 		m.scanDone = true
 		m.result = e.Result
 		m.findings = e.Result.Findings
+		// Re-apply the session's acknowledgement list: an acknowledge
+		// written after the scan read the list still marks its
+		// findings, and the result's counts follow the decision.
+		report.MarkAcknowledged(m.findings, m.acks)
+		if m.result != nil {
+			m.result.Summarize()
+		}
 		m.rebuildRows()
 		m.nav.gotoTop()
 		m.note = fmt.Sprintf("scan complete — %d findings", len(e.Result.Findings))

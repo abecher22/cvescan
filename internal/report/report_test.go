@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/abecher22/cvescan/internal/ack"
 )
 
 func closeEnough(a, b float64) bool {
@@ -257,5 +259,141 @@ func TestJSONCarriesScanErrors(t *testing.T) {
 	}
 	if len(out.Errors) != 1 || out.Errors[0].App != "Docker" || out.Errors[0].Error != "NVD request failed" {
 		t.Fatalf("errors = %+v, want the failed target", out.Errors)
+	}
+}
+
+func TestMarkAcknowledgedMatchesCVEAndApp(t *testing.T) {
+	// An entry acknowledges its CVE for the app it names, or for every
+	// app when it names none; an expired entry acknowledges nothing; the
+	// match is case-insensitive.
+	entries := []ack.Entry{
+		{CVE: "CVE-2026-0001", App: "Safari"},
+		{CVE: "CVE-2026-0002"},
+		{CVE: "CVE-2026-0003", Expires: "2020-01-01"},
+	}
+	findings := []Finding{
+		{CVEID: "CVE-2026-0001", App: "Safari"},
+		{CVEID: "CVE-2026-0001", App: "Chrome"},
+		{CVEID: "cve-2026-0002", App: "Chrome"},
+		{CVEID: "CVE-2026-0003", App: "Safari"},
+		{CVEID: "CVE-2026-0004", App: "Safari"},
+	}
+	if n := MarkAcknowledged(findings, entries); n != 2 {
+		t.Fatalf("marked = %d, want 2", n)
+	}
+	want := []bool{true, false, true, false, false}
+	for i, f := range findings {
+		if f.Acknowledged != want[i] {
+			t.Errorf("finding %d (%s in %s): acknowledged = %v, want %v",
+				i, f.CVEID, f.App, f.Acknowledged, want[i])
+		}
+	}
+}
+
+func TestMarkAcknowledgedReDerives(t *testing.T) {
+	// Marking runs against the whole list every time: a finding whose
+	// entry was removed is unmarked again, so a re-derived result reports
+	// the decisions as they stand now.
+	findings := []Finding{{CVEID: "CVE-2026-0001", App: "Safari", Acknowledged: true}}
+	MarkAcknowledged(findings, []ack.Entry{{CVE: "CVE-2026-0001", App: "Safari"}})
+	if !findings[0].Acknowledged {
+		t.Fatal("the entry should keep the finding marked")
+	}
+	MarkAcknowledged(findings, nil)
+	if findings[0].Acknowledged {
+		t.Fatal("with no entries, the finding should be unmarked")
+	}
+}
+
+func TestSummarizeExcludesAcknowledged(t *testing.T) {
+	// An acknowledged finding is decided: it never counts toward the
+	// summary or the risk score, and the result carries the count.
+	res := &Result{Findings: []Finding{
+		{Severity: "CRITICAL", Score: 9.8, CVEID: "CVE-1", App: "App", Acknowledged: true},
+		{Severity: "HIGH", Score: 8.0, CVEID: "CVE-2", App: "App"},
+		{Severity: "LOW", Score: 2.0, CVEID: "CVE-3", App: "App"},
+	}}
+	res.Summarize()
+	if res.Acknowledged != 1 {
+		t.Fatalf("acknowledged = %d, want 1", res.Acknowledged)
+	}
+	if _, ok := res.Summary["CRITICAL"]; ok {
+		t.Fatalf("summary = %#v, want the acknowledged critical excluded", res.Summary)
+	}
+	if res.Summary["HIGH"] != 1 || res.Summary["LOW"] != 1 {
+		t.Fatalf("summary = %#v", res.Summary)
+	}
+	if res.Risk.Level != "HIGH" || !closeEnough(res.Risk.Score, 80) {
+		t.Fatalf("risk = %+v, want the worst unacknowledged finding", res.Risk)
+	}
+}
+
+func TestAssessRiskSkipsAcknowledged(t *testing.T) {
+	// The risk anchors to the worst finding that is still active.
+	r := AssessRisk([]Finding{
+		{CVEID: "CVE-1", App: "A", Score: 9.8, Severity: "CRITICAL", Acknowledged: true},
+		{CVEID: "CVE-2", App: "B", Score: 5.0, Severity: "MEDIUM"},
+	})
+	if r.WorstCVE != "CVE-2" || !closeEnough(r.Score, 50) {
+		t.Fatalf("risk = %+v, want CVE-2 at 50", r)
+	}
+	// With every finding acknowledged there is nothing left to act on.
+	r = AssessRisk([]Finding{{CVEID: "CVE-1", App: "A", Score: 9.8, Acknowledged: true}})
+	if r.Score != 0 || r.Level != "NONE" {
+		t.Fatalf("risk = %+v, want 0/NONE", r)
+	}
+}
+
+func TestWriteTableMarksAcknowledged(t *testing.T) {
+	// The table keeps acknowledged findings, marked, and says how many
+	// dropped out of the risk score.
+	res := &Result{Findings: []Finding{
+		{Severity: "CRITICAL", Score: 9.8, CVEID: "CVE-1", App: "Safari", AppVersion: "26.1", Acknowledged: true},
+		{Severity: "HIGH", Score: 8.0, CVEID: "CVE-2", App: "Chrome", AppVersion: "131"},
+	}}
+	res.Summarize()
+	var buf bytes.Buffer
+	WriteTable(&buf, res, false)
+	out := buf.String()
+	if !strings.Contains(out, "[acked]") {
+		t.Fatalf("table is missing the acked marker:\n%s", out)
+	}
+	if !strings.Contains(out, "| 1 acknowledged") {
+		t.Fatalf("table header is missing the acknowledged count:\n%s", out)
+	}
+	if !strings.Contains(out, "1 finding acknowledged — excluded from the risk score and --fail-on") {
+		t.Fatalf("table is missing the acknowledged note:\n%s", out)
+	}
+}
+
+func TestJSONCarriesAcknowledged(t *testing.T) {
+	// The document carries the per-finding flag and the result count, so
+	// a consumer can tell decided from active.
+	in := &Result{Findings: []Finding{
+		{Severity: "HIGH", Score: 8.0, CVEID: "CVE-1", App: "Safari", Acknowledged: true},
+		{Severity: "LOW", Score: 2.0, CVEID: "CVE-2", App: "Chrome"},
+	}}
+	in.Summarize()
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, in, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `"acked": true`) {
+		t.Fatalf("JSON is missing the acked flag:\n%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), `"acknowledged": 1`) {
+		t.Fatalf("JSON is missing the acknowledged count:\n%s", buf.String())
+	}
+	// The flags survive a round trip through Load.
+	path := filepath.Join(t.TempDir(), "results.json")
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Acknowledged != 1 || !out.Findings[0].Acknowledged {
+		t.Fatalf("round trip lost the acknowledgement: %+v", out)
 	}
 }

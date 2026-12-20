@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/remediate"
 	"github.com/abecher22/cvescan/internal/report"
 )
@@ -43,7 +44,17 @@ func (m *tuiModel) refreshDetail(scrollToLink bool) {
 	}
 	f := m.rows[m.nav.cursor]
 	w := max(20, m.width-4)
-	content, linkLine := detailContent(f, w, m.linkIdx, m.ruleTips, m.aiTips)
+	// The acknowledgement rides into the pane when the finding carries
+	// one: when it was recorded, the reason, and the expiry.
+	ackNote := ""
+	if f.Acknowledged {
+		if e, ok := ack.Find(m.acks, f.CVEID, f.App); ok {
+			ackNote = ackNoteText(e)
+		} else {
+			ackNote = "acknowledged"
+		}
+	}
+	content, linkLine := detailContent(f, w, m.linkIdx, m.ruleTips, m.aiTips, ackNote)
 	y := m.detail.YOffset
 	m.detail.Width = w
 	m.detail.Height = m.bodyHeight()
@@ -73,9 +84,10 @@ func (m *tuiModel) refreshDetail(scrollToLink bool) {
 
 // detailContent renders the full detail pane for a finding: everything the
 // scan kept about the CVE. selectedLink is the focused reference index
-// (-1 for none). The returned linkLine is the 0-based content line of that
-// focused reference, or -1 when none is focused.
-func detailContent(f report.Finding, width, selectedLink int, ruleTips, aiTips []string) (content string, linkLine int) {
+// (-1 for none). ackNote is the pre-rendered acknowledgement text, "" when
+// the finding carries none. The returned linkLine is the 0-based content
+// line of that focused reference, or -1 when none is focused.
+func detailContent(f report.Finding, width, selectedLink int, ruleTips, aiTips []string, ackNote string) (content string, linkLine int) {
 	if width < 20 {
 		width = 20
 	}
@@ -120,6 +132,9 @@ func detailContent(f report.Finding, width, selectedLink int, ruleTips, aiTips [
 	field("CVSS", severityStyle(f.Severity).Render(cvss))
 	if f.CVSSVector != "" {
 		field("Vector", detailVectorStyle.Render(f.CVSSVector))
+	}
+	if ackNote != "" {
+		field("Ack", tuiAckedStyle.Render(ackNote))
 	}
 
 	if f.InKEV || f.EPSS > 0 {
@@ -232,6 +247,24 @@ func dateOnly(s string) string {
 		return s[:10]
 	}
 	return s
+}
+
+// ackNoteText renders the acknowledgement for the detail pane: when it was
+// recorded, the reason if one was given, and the expiry if the entry has
+// one.
+func ackNoteText(e ack.Entry) string {
+	var b strings.Builder
+	b.WriteString("acknowledged")
+	if e.Acknowledged != "" {
+		b.WriteString(" " + dateOnly(e.Acknowledged))
+	}
+	if e.Reason != "" {
+		b.WriteString(" — " + e.Reason)
+	}
+	if e.Expires != "" {
+		b.WriteString(" (expires " + e.Expires + ")")
+	}
+	return b.String()
 }
 
 // wrapText wraps s to lines of at most width visible columns, breaking on

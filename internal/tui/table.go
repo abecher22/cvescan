@@ -143,6 +143,15 @@ func (m *tuiModel) moveCursor(n int) {
 	m.nav.move(len(m.rows), m.bodyHeight(), n)
 }
 
+// clearFilter removes the active filter and rebuilds the rows from the top.
+func (m *tuiModel) clearFilter() {
+	m.filterText = ""
+	m.filter.SetValue("")
+	m.rebuildRows()
+	m.nav.gotoTop()
+	m.note = "filter cleared"
+}
+
 // ensureCursorVisible scrolls the row window so the cursor is on screen.
 func (m *tuiModel) ensureCursorVisible() {
 	m.nav.ensureVisible(m.bodyHeight())
@@ -169,8 +178,18 @@ func findingColumns(rows []report.Finding, width int) []column {
 	appW = min(appW, 28)
 	verW = min(verW, 16)
 
-	// 8 + 5 + app + ver + 16 + five 2-space gaps + 1 margin
-	affW := width - (8 + 5 + appW + verW + 16 + 10 + 1)
+	// The CVE column grows by two when any row carries an acknowledgement:
+	// the checkmark needs room beside the ID.
+	cveW := 16
+	for _, f := range rows {
+		if f.Acknowledged {
+			cveW = 18
+			break
+		}
+	}
+
+	// 8 + 5 + app + ver + cve + five 2-space gaps + 1 margin
+	affW := width - (8 + 5 + appW + verW + cveW + 10 + 1)
 	for affW < 8 && appW > 10 {
 		appW--
 		affW++
@@ -188,7 +207,7 @@ func findingColumns(rows []report.Finding, width int) []column {
 	if width >= 56 {
 		cols = append(cols, column{"VERSION", verW})
 	}
-	cols = append(cols, column{"CVE", 16})
+	cols = append(cols, column{"CVE", cveW})
 	if affW >= 8 {
 		cols = append(cols, column{"AFFECTED", affW})
 	}
@@ -260,10 +279,25 @@ func (m tuiModel) renderRow(cols []column, i int) string {
 				// confirms is exploited in the wild.
 				cell += " ⚡"
 			}
+			if f.Acknowledged {
+				// A checkmark marks a CVE the user has acknowledged:
+				// decided, not hidden.
+				cell += tuiAckedStyle.Render(" ✓")
+			}
 		case "AFFECTED":
 			cell = tuiAffectedStyle.Render(f.AffectedRange)
 		}
 		cells = append(cells, cell)
+	}
+	if f.Acknowledged {
+		// The row renders dimmed except for its severity and the CVE
+		// marker: the band is still factual, the finding is decided.
+		for j, c := range cols {
+			switch c.title {
+			case "SCORE", "APP", "VERSION":
+				cells[j] = tuiAckedStyle.Render(cells[j])
+			}
+		}
 	}
 	return renderRowCells(cells, cols, i == m.nav.cursor, m.width)
 }

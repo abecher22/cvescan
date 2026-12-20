@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/inventory"
 	"github.com/abecher22/cvescan/internal/remediate"
 	"github.com/abecher22/cvescan/internal/report"
@@ -45,6 +46,8 @@ var (
 	tuiCVEStyle         = lipgloss.NewStyle().Bold(true).Foreground(tuiChromeFG)
 	tuiAffectedStyle    = lipgloss.NewStyle().Foreground(tuiDimFG)
 	tuiHelpSectionStyle = lipgloss.NewStyle().Bold(true).Foreground(tuiAccent)
+	// An acknowledged row renders dimmed: decided, not hidden.
+	tuiAckedStyle = lipgloss.NewStyle().Foreground(tuiDimFG)
 
 	detailTitleStyle   = lipgloss.NewStyle().Bold(true).Foreground(tuiChromeFG)
 	detailSectionStyle = lipgloss.NewStyle().Bold(true).Foreground(tuiAccent)
@@ -145,6 +148,12 @@ type tuiModel struct {
 	filterText string
 	filtering  bool
 	filter     textinput.Model
+
+	// acknowledgement state: the list the x key works against, and the
+	// reason prompt it opens for a finding that is not yet acknowledged.
+	acks      []ack.Entry
+	ackPrompt bool
+	ackReason textinput.Model
 
 	detail      viewport.Model
 	detailLinks []string // reference URLs for the open detail pane
@@ -254,7 +263,12 @@ func newTUIModel(initial *report.Result) tuiModel {
 	sfi.PromptStyle = lipgloss.NewStyle().Foreground(tuiAccent)
 	sfi.Placeholder = "filter by name, version, or browser"
 
-	m := tuiModel{filter: ti, swFilter: sfi, swSortKey: "name"}
+	ari := textinput.New()
+	ari.Prompt = "ack "
+	ari.PromptStyle = lipgloss.NewStyle().Foreground(tuiAccent)
+	ari.Placeholder = "reason (optional — enter skips it)"
+
+	m := tuiModel{filter: ti, swFilter: sfi, ackReason: ari, swSortKey: "name"}
 	if initial != nil {
 		m.result = initial
 		m.findings = initial.Findings
@@ -284,3 +298,12 @@ var scanRunner = func(ctx context.Context, opts scan.Options, emit func(scan.Eve
 // hasCheckpoint reports whether a resumable checkpoint of an interrupted
 // scan exists. It is a var so tests can stub it.
 var hasCheckpoint = scan.HasCheckpoint
+
+// The acknowledgement-list seams: the TUI reads the list at startup and the
+// x key writes it. They are vars so tests can stub them without touching the
+// user's config directory.
+var (
+	ackLoad   = ack.Load
+	ackAdd    = ack.Add
+	ackRemove = ack.Remove
+)

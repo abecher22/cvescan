@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/completion"
 	"github.com/abecher22/cvescan/internal/config"
 	"github.com/abecher22/cvescan/internal/history"
@@ -40,11 +41,16 @@ func headless(t *testing.T) string {
 	pruneCache = func() int { return 0 }
 	oldClean := cleanCache
 	cleanCache = func() int { return 0 }
+	// The acknowledgement list stays empty unless a test says otherwise,
+	// so no test ever reads the user's real config directory.
+	oldAcks := loadAcks
+	loadAcks = func() ([]ack.Entry, error) { return nil, nil }
 	t.Cleanup(func() {
 		stdoutIsTerminal = oldTTY
 		newHistoryStore = oldStore
 		pruneCache = oldPrune
 		cleanCache = oldClean
+		loadAcks = oldAcks
 	})
 	return dir
 }
@@ -180,6 +186,23 @@ func TestFailOnExit(t *testing.T) {
 	// The worst band still fails a lower gate.
 	if err := failOnExit(high, "low"); !errors.Is(err, errFailOnThreshold) {
 		t.Errorf("failOnExit(high vs low) = %v, want errFailOnThreshold", err)
+	}
+}
+
+func TestFailOnExitSkipsAcknowledged(t *testing.T) {
+	// An acknowledged finding is decided: it never fails the gate.
+	acked := &report.Result{Findings: []report.Finding{finding("Safari", "CVE-1", "HIGH", 7.5)}}
+	acked.Findings[0].Acknowledged = true
+	if err := failOnExit(acked, "high"); err != nil {
+		t.Errorf("failOnExit(acked high vs high) = %v, want nil", err)
+	}
+	// A mix: the unacknowledged one still fails.
+	mixed := &report.Result{Findings: []report.Finding{
+		{App: "Safari", CVEID: "CVE-1", Severity: "HIGH", Score: 7.5, Acknowledged: true},
+		{App: "Chrome", CVEID: "CVE-2", Severity: "HIGH", Score: 8.0},
+	}}
+	if err := failOnExit(mixed, "high"); !errors.Is(err, errFailOnThreshold) {
+		t.Errorf("failOnExit(mixed vs high) = %v, want errFailOnThreshold", err)
 	}
 }
 
@@ -539,6 +562,37 @@ func TestRunLoadHeadless(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Errorf("history holds %d entries, want 0 for a --load run", len(entries))
+	}
+}
+
+func TestRunLoadHeadlessAppliesAcks(t *testing.T) {
+	// A loaded result is re-marked against the current acknowledgement
+	// list: an acknowledged finding no longer fails the --fail-on gate.
+	headless(t)
+	old := loadAcks
+	loadAcks = func() ([]ack.Entry, error) {
+		return []ack.Entry{{CVE: "CVE-5", App: "Safari", Reason: "decided"}}, nil
+	}
+	t.Cleanup(func() { loadAcks = old })
+
+	saved := &report.Result{Findings: []report.Finding{finding("Safari", "CVE-5", "HIGH", 7.5)}}
+	savedPath := filepath.Join(t.TempDir(), "saved.json")
+	writeJSONFile(t, savedPath, saved)
+
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), scan.Options{JSONOut: true, Load: savedPath, FailOn: "high"}, false, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("run = %v, want the acknowledged finding to pass the gate", err)
+	}
+	var got report.Result
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Findings) != 1 || !got.Findings[0].Acknowledged {
+		t.Fatalf("findings = %+v, want the finding marked acknowledged", got.Findings)
+	}
+	if got.Acknowledged != 1 {
+		t.Fatalf("acknowledged = %d, want 1", got.Acknowledged)
 	}
 }
 

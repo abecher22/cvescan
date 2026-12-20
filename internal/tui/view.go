@@ -209,7 +209,23 @@ func (m tuiModel) cveCountLine() string {
 	if len(parts) > 0 {
 		line += tuiSepStyle.Render(" · ") + strings.Join(parts, " ")
 	}
+	// The acknowledged count rides beside the breakdown: the decided
+	// findings are still findings, they just no longer count.
+	if acked := acknowledgedCount(source); acked > 0 {
+		line += tuiSepStyle.Render(" · ") + tuiCaptionStyle.Render(fmt.Sprintf("%d acked", acked))
+	}
 	return line
+}
+
+// acknowledgedCount tallies the acknowledged findings.
+func acknowledgedCount(findings []report.Finding) int {
+	n := 0
+	for _, f := range findings {
+		if f.Acknowledged {
+			n++
+		}
+	}
+	return n
 }
 
 // severityCounts tallies the findings by severity.
@@ -292,6 +308,8 @@ func (m tuiModel) renderStatus() string {
 		text = m.filter.View()
 	case m.swFiltering:
 		text = m.swFilter.View()
+	case m.ackPrompt:
+		text = m.ackReason.View()
 	default:
 		text = m.note
 		if text == "" {
@@ -310,12 +328,14 @@ func (m tuiModel) renderStatus() string {
 func (m tuiModel) renderFooter() string {
 	var keys [][2]string
 	switch {
+	case m.ackPrompt:
+		keys = [][2]string{{"enter", "acknowledge"}, {"esc", "cancel"}}
 	case m.mode == tuiHelp:
 		keys = [][2]string{{"q/esc", "close"}}
 	case m.mode == tuiDetail:
 		keys = [][2]string{
 			{"j/k", "scroll"}, {"tab", "link"}, {"enter", "open"},
-			{"a", "ask AI"}, {"y", "yank"}, {"esc/q", "back"},
+			{"a", "ask AI"}, {"x", "ack"}, {"y", "yank"}, {"esc/q", "back"},
 		}
 	case m.mode == tuiSoftware:
 		keys = [][2]string{
@@ -328,7 +348,8 @@ func (m tuiModel) renderFooter() string {
 		keys = [][2]string{
 			{"j/k", "move"}, {"g/G", "top/bottom"}, {"/", "filter"},
 			{"S/o/a/v/c/f", "sort"},
-			{"s", "software"}, {"R", "rescan"}, {"r", "resume"}, {"enter", "details"},
+			{"s", "software"}, {"R", "rescan"}, {"r", "resume"},
+			{"x", "ack"}, {"enter", "details"},
 			{"y", "yank"}, {"?", "help"}, {"q", "quit"},
 		}
 	}
@@ -367,6 +388,8 @@ func (m tuiModel) renderHelp() string {
 		{"R", "rescan from scratch"},
 		{"r", "resume interrupted scan"},
 		{"enter / d", "CVE details"},
+		{"x", "acknowledge the selected CVE"},
+		{"x (again)", "remove its acknowledgement"},
 		{"y", "yank CVE as JSON"},
 		{"?", "this help"},
 		{"q", "quit"},
@@ -393,6 +416,7 @@ func (m tuiModel) renderHelp() string {
 		{"tab / S-tab", "next / previous link"},
 		{"enter / o", "open focused link in browser"},
 		{"a", "ask AI (xai/chatgpt/gemini/…)"},
+		{"x", "acknowledge the selected CVE"},
 		{"y", "yank CVE as JSON"},
 		{"esc", "cancel AI / back"},
 		{"q", "back"},
