@@ -559,8 +559,10 @@ than the NVD CPE dictionary, which has almost no CPEs for them. OSV records
 advisories per package ecosystem (PyPI, npm, RubyGems, crates.io, Go), and
 its query API matches the installed version server-side — one request per
 package, no API key, no rate-limit pressure. Each finding carries the
-advisory's CVE ID when it is aliased to one (and the OSV ID otherwise, e.g.
-`GHSA-…`), the affected version range, and the references.
+advisory's CVE ID when it has one — through an alias, or through a distro
+advisory's `upstream` field when it addresses exactly one CVE (an advisory
+bundling several CVEs keeps its own ID, e.g. `LSN-…`) — the affected version
+range, and the references.
 
 When an advisory publishes no CVSS vector — only the data source's severity
 label — the finding is scored at the bottom of its band (CRITICAL 9.0, HIGH
@@ -748,7 +750,9 @@ packaged version, so a backported fix clears the package.
   reported as affected by those CVEs. Debian and Ubuntu *packages* are not
   subject to this — they are matched against the distribution's own security
   data, which records backported fixes — but the kernel target still uses
-  NVD's upstream matching.
+  NVD's upstream matching; a scan of a distribution kernel build carries a
+  note saying so, and the distribution's security tracker is the authority
+  on backported kernel fixes.
 - **Distro security data coverage**: on Debian and Ubuntu, packages are
   matched against the distribution's own security data (published to
   OSV.dev). A package the distribution does not track — one from a PPA, the

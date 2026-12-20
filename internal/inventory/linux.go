@@ -410,19 +410,22 @@ func DiskApplications(ctx context.Context, known map[string]bool) ([]App, error)
 	return nil, nil
 }
 
-// KernelVersion returns the running kernel's version in the upstream form
-// NVD CPE ranges are written against; the kernel is the OS scan target on
-// Linux. Other platforms report their OS through OSVersion instead.
-func KernelVersion(ctx context.Context) (string, error) {
+// KernelRelease returns the running kernel's release as uname -r reports it
+// ("6.8.0-52-generic") together with the upstream version NVD CPE ranges are
+// written against ("6.8.0"). The two are equal when the kernel carries no
+// distribution suffix. The kernel is the OS scan target on Linux; other
+// platforms report their OS through OSVersion instead.
+func KernelRelease(ctx context.Context) (release, upstream string, err error) {
 	out, err := exec.CommandContext(ctx, "uname", "-r").Output()
 	if err != nil {
-		return "", fmt.Errorf("uname -r failed: %w", err)
+		return "", "", fmt.Errorf("uname -r failed: %w", err)
 	}
-	v := kernelUpstreamVersion(strings.TrimSpace(string(out)))
-	if v == "" {
-		return "", fmt.Errorf("uname -r returned no version")
+	release = strings.TrimSpace(string(out))
+	upstream = kernelUpstreamVersion(release)
+	if upstream == "" {
+		return "", "", fmt.Errorf("uname -r returned no version")
 	}
-	return v, nil
+	return release, upstream, nil
 }
 
 // kernelUpstreamVersion cuts the distribution suffix off a uname -r

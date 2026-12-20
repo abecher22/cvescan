@@ -617,7 +617,8 @@ func TestExecuteRoutesDistroPackagesToOSV(t *testing.T) {
 	var queried []string
 	stubOSVQueries(t, func(_ context.Context, _ *osv.Client, ecosystem, name, version string) ([]osv.Vuln, error) {
 		queried = append(queried, ecosystem+":"+name+"@"+version)
-		return []osv.Vuln{{ID: "DEBIAN-CVE-2024-1", Aliases: []string{"CVE-2024-1"},
+		// Distro records carry their CVE through upstream, not aliases.
+		return []osv.Vuln{{ID: "DEBIAN-CVE-2024-1", Upstream: []string{"CVE-2024-1"},
 			Severity: []osv.Severity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}}}}, nil
 	})
 
@@ -647,6 +648,27 @@ func TestExecuteRoutesDistroPackagesToOSV(t *testing.T) {
 	}
 	if f.AppVersion != "8.5.0-2ubuntu10.4" {
 		t.Errorf("finding AppVersion = %q, want the packaged version", f.AppVersion)
+	}
+	if f.CVEID != "CVE-2024-1" {
+		t.Errorf("finding CVEID = %q, want the upstream CVE the distro record addresses", f.CVEID)
+	}
+}
+
+func TestKernelBuildNote(t *testing.T) {
+	// A distribution build carries the note; a plain upstream kernel does
+	// not.
+	note := kernelBuildNote("6.8.0-52-generic", "6.8.0")
+	if note == "" {
+		t.Fatal("a distribution kernel must carry the backport note")
+	}
+	if !strings.Contains(note, "6.8.0-52-generic") || !strings.Contains(note, "6.8.0") {
+		t.Errorf("note = %q, want it to name both versions", note)
+	}
+	if got := kernelBuildNote("6.9.7", "6.9.7"); got != "" {
+		t.Errorf("note for a plain kernel = %q, want none", got)
+	}
+	if got := kernelBuildNote("", "6.9.7"); got != "" {
+		t.Errorf("note for an empty release = %q, want none", got)
 	}
 }
 

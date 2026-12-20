@@ -106,15 +106,35 @@ func (v Vuln) databaseSeverity() string {
 	return ""
 }
 
-// CVEAlias returns the advisory's CVE ID when it is aliased to one, and the
-// OSV ID otherwise.
+// CVEAlias returns the advisory's CVE ID: the CVE among its aliases, else
+// the single upstream CVE the record addresses, else the OSV ID. A
+// distribution advisory bundling several CVEs (a livepatch notice, for
+// example) keeps its own ID — no single CVE stands for all of them.
 func (v Vuln) CVEAlias() string {
 	for _, a := range v.Aliases {
-		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(a)), "CVE-") {
-			return strings.TrimSpace(a)
+		if id, ok := cveID(a); ok {
+			return id
 		}
 	}
+	cve, count := "", 0
+	for _, u := range v.Upstream {
+		if id, ok := cveID(u); ok {
+			cve, count = id, count+1
+		}
+	}
+	if count == 1 {
+		return cve
+	}
 	return v.ID
+}
+
+// cveID normalizes an advisory ID, reporting whether it is a CVE ID.
+func cveID(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(strings.ToUpper(s), "CVE-") {
+		return s, true
+	}
+	return "", false
 }
 
 // Description returns the advisory's summary, or its details when it has no

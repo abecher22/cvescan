@@ -319,32 +319,45 @@ func TestKernelUpstreamVersion(t *testing.T) {
 	}
 }
 
-func TestKernelVersionLinux(t *testing.T) {
+func TestKernelReleaseLinux(t *testing.T) {
 	dir := t.TempDir()
 	writeFakeBin(t, dir, "uname", "6.8.0-52-generic\n")
 	t.Setenv("PATH", dir)
-	v, err := KernelVersion(context.Background())
+	release, upstream, err := KernelRelease(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v != "6.8.0" {
-		t.Fatalf("kernel version = %q, want 6.8.0", v)
+	if release != "6.8.0-52-generic" || upstream != "6.8.0" {
+		t.Fatalf("KernelRelease = (%q, %q), want the raw release and its upstream form", release, upstream)
 	}
 }
 
-func TestKernelVersionLinuxEmpty(t *testing.T) {
+func TestKernelReleaseLinuxNoSuffix(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeBin(t, dir, "uname", "6.9.7\n")
+	t.Setenv("PATH", dir)
+	release, upstream, err := KernelRelease(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release != "6.9.7" || upstream != "6.9.7" {
+		t.Fatalf("KernelRelease = (%q, %q), want the release reported twice", release, upstream)
+	}
+}
+
+func TestKernelReleaseLinuxEmpty(t *testing.T) {
 	dir := t.TempDir()
 	writeFakeBin(t, dir, "uname", "")
 	t.Setenv("PATH", dir)
-	if _, err := KernelVersion(context.Background()); err == nil {
+	if _, _, err := KernelRelease(context.Background()); err == nil {
 		t.Fatal("an empty uname -r should error")
 	}
 }
 
-func TestKernelVersionLinuxMissing(t *testing.T) {
+func TestKernelReleaseLinuxMissing(t *testing.T) {
 	// An empty PATH: uname is missing.
 	t.Setenv("PATH", t.TempDir())
-	if _, err := KernelVersion(context.Background()); err == nil {
+	if _, _, err := KernelRelease(context.Background()); err == nil {
 		t.Fatal("missing uname should error")
 	}
 }

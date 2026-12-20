@@ -114,6 +114,28 @@ func TestCVEAlias(t *testing.T) {
 	if got := v2.CVEAlias(); got != "RUSTSEC-2024-0336" {
 		t.Fatalf("CVEAlias = %q, want the OSV ID when unaliased", got)
 	}
+	// A distribution record addresses its CVE through upstream rather than
+	// aliases.
+	v3 := Vuln{ID: "UBUNTU-CVE-2025-6491", Upstream: []string{"CVE-2025-6491"}}
+	if got := v3.CVEAlias(); got != "CVE-2025-6491" {
+		t.Fatalf("CVEAlias = %q, want the single upstream CVE", got)
+	}
+	// An advisory bundling several CVEs keeps its own ID: no single CVE
+	// stands for all of them.
+	v4 := Vuln{ID: "LSN-0107-1", Upstream: []string{"CVE-2024-26921", "CVE-2024-26923"}}
+	if got := v4.CVEAlias(); got != "LSN-0107-1" {
+		t.Fatalf("CVEAlias = %q, want the advisory ID for a bundle", got)
+	}
+	// Aliases win over upstream.
+	v5 := Vuln{ID: "X-1", Aliases: []string{"CVE-2024-1"}, Upstream: []string{"CVE-2024-2"}}
+	if got := v5.CVEAlias(); got != "CVE-2024-1" {
+		t.Fatalf("CVEAlias = %q, want the alias", got)
+	}
+	// Upstream entries that are not CVEs leave the ID in place.
+	v6 := Vuln{ID: "X-2", Upstream: []string{"GHSA-9hjg-9r4m-mvj7"}}
+	if got := v6.CVEAlias(); got != "X-2" {
+		t.Fatalf("CVEAlias = %q, want the OSV ID", got)
+	}
 }
 
 func TestDescription(t *testing.T) {

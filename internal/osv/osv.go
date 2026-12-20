@@ -36,8 +36,12 @@ const (
 // Vuln is one OSV vulnerability record (an advisory from any of the OSV
 // data sources — GitHub Advisory Database, PyPI, Go, Rust, RubyGems, …).
 type Vuln struct {
-	ID        string   `json:"id"`
-	Aliases   []string `json:"aliases,omitempty"`
+	ID      string   `json:"id"`
+	Aliases []string `json:"aliases,omitempty"`
+	// Upstream lists the upstream advisories this record addresses — the CVEs
+	// a distribution's record is about. A distro advisory can bundle several
+	// upstream fixes, so it carries the CVEs here rather than as aliases.
+	Upstream  []string `json:"upstream,omitempty"`
 	Summary   string   `json:"summary,omitempty"`
 	Details   string   `json:"details,omitempty"`
 	Published string   `json:"published,omitempty"`

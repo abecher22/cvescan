@@ -24,10 +24,10 @@ func OSVersion(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("OS version detection is not implemented for %s", runtime.GOOS)
 }
 
-// KernelVersion reports that kernel version detection is not implemented
+// KernelRelease reports that kernel version detection is not implemented
 // for this platform.
-func KernelVersion(ctx context.Context) (string, error) {
-	return "", fmt.Errorf("kernel version detection is not implemented for %s", runtime.GOOS)
+func KernelRelease(ctx context.Context) (release, upstream string, err error) {
+	return "", "", fmt.Errorf("kernel version detection is not implemented for %s", runtime.GOOS)
 }
 
 // DiskApplications is a no-op, where .app bundles do not exist.

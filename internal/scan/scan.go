@@ -804,6 +804,17 @@ func enumerationHint() string {
 	return "Enumerating installed applications…"
 }
 
+// kernelBuildNote is the note a distribution kernel's scan carries: NVD
+// matches the kernel's upstream version, which cannot see the distribution's
+// backported fixes, so kernel findings may overstate what the running kernel
+// is vulnerable to. It is "" when the kernel carries no distribution suffix.
+func kernelBuildNote(release, upstream string) string {
+	if release == "" || release == upstream {
+		return ""
+	}
+	return fmt.Sprintf("note: the kernel is a distribution build (%s); NVD matches its upstream version (%s), which cannot see backported fixes — the distribution's security tracker is authoritative for kernel CVEs", release, upstream)
+}
+
 // detectDistro reports the OSV.dev ecosystem the host's distribution
 // publishes its security data under, or "" when the host is not Linux or the
 // distribution is one OSV does not cover — distro packages keep the NVD path
@@ -832,7 +843,7 @@ func buildTargets(ctx context.Context, apps []inventory.App, osVersion string, o
 		case "linux":
 			// Linux scans the running kernel; NVD writes kernel CVEs
 			// against the upstream version.
-			kv, err := inventory.KernelVersion(ctx)
+			release, kv, err := inventory.KernelRelease(ctx)
 			if err != nil {
 				emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: skipping the kernel target: %v", err)})
 				break
@@ -844,6 +855,9 @@ func buildTargets(ctx context.Context, apps []inventory.App, osVersion string, o
 				Vendor:  "linux",
 				Product: "linux_kernel",
 			})
+			if note := kernelBuildNote(release, kv); note != "" {
+				emit(Event{Kind: EvNote, Text: note})
+			}
 		}
 	}
 

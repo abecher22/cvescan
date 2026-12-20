@@ -1,7 +1,7 @@
 package inventory
 
 // The platform-independent half of the inventory: the App record, the
-// platform hooks (ListApplications, OSVersion, KernelVersion,
+// platform hooks (ListApplications, OSVersion, KernelRelease,
 // DiskApplications — defined per platform in darwin.go, linux.go, and
 // other.go), and the target selection shared by every platform.
 

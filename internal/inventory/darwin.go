@@ -86,11 +86,11 @@ func OSVersion(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// KernelVersion reports that kernel version detection is not implemented
-// on macOS: the Mac's OS scan target is the product version OSVersion
-// reports. Linux is the platform with a kernel scan target.
-func KernelVersion(ctx context.Context) (string, error) {
-	return "", fmt.Errorf("kernel version detection is not implemented for darwin")
+// KernelRelease reports that kernel version detection is not implemented on
+// macOS: the Mac's OS scan target is the product version OSVersion reports.
+// Linux is the platform with a kernel scan target.
+func KernelRelease(ctx context.Context) (release, upstream string, err error) {
+	return "", "", fmt.Errorf("kernel version detection is not implemented for darwin")
 }
 
 // diskAppDirs are the standard locations of user-facing application bundles.
