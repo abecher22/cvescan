@@ -480,7 +480,12 @@ keyed scan uses the extra headroom automatically. `--workers` overrides both.
 
 The TUI detail pane always shows **rule-based remediation tips** derived from
 the finding (affected version range, Apple vs third-party, browser
-extensions, and so on).
+extensions, and so on). When the inventory names the package or formula
+manager that installed the software — Homebrew, dpkg, rpm, pacman, snap,
+flatpak, pip, npm, gem, cargo, `go install` — the tips carry the exact
+upgrade command (`brew upgrade openssl@3`,
+`sudo apt-get install --only-upgrade libcurl4`, …) instead of leaving the
+how to guess.
 
 Press **`a`** in the detail pane to ask an AI agent for additional
 Mac-specific suggestions. Choose a provider with `CVESCAN_AI_PROVIDER`:
@@ -722,7 +727,8 @@ published/modified dates, CVSS score, vector, and version, an Exploit
 intelligence section when the scan enriched the finding (CISA KEV
 membership and due date, EPSS), the full description, and every reference
 URL. `--json` output carries the same detail (references, CVSS vector,
-last-modified), plus a `schemaVersion` field identifying the output format.
+last-modified, the `source` that installed the software), plus a
+`schemaVersion` field identifying the output format.
 
 Pressing `s` opens the **installed software** screen: every application,
 Homebrew formula, and language package (the same set the scan targets, plus

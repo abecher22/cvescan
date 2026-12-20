@@ -361,6 +361,49 @@ func stubIntel(t *testing.T, lookup intel.Lookup) {
 	t.Cleanup(func() { intelLookup = old })
 }
 
+func TestBuildTargetsCarriesSource(t *testing.T) {
+	// The target carries the inventory's source so remediation can name
+	// the manager that installed the software; the built-in OS target has
+	// none.
+	apps := []inventory.App{
+		{Name: "openssl@3", Version: "3.5.1", Source: "homebrew"},
+		{Name: "requests", Version: "2.28.0", Source: "pip"},
+		{Name: "Safari", Version: "26.1", Path: "/Applications/Safari.app"},
+	}
+	targets, _ := buildTargets(context.Background(), apps, "26.1", Options{NoOS: true}, func(Event) {})
+	byName := make(map[string]Target, len(targets))
+	for _, tg := range targets {
+		byName[tg.Name] = tg
+	}
+	if got := byName["openssl@3"].Source; got != "homebrew" {
+		t.Errorf("openssl@3 Source = %q, want homebrew", got)
+	}
+	if got := byName["requests"].Source; got != "pip" {
+		t.Errorf("requests Source = %q, want pip", got)
+	}
+	// An app bundle from system_profiler carries no manager.
+	if got := byName["Safari"].Source; got != "" {
+		t.Errorf("Safari Source = %q, want empty", got)
+	}
+}
+
+func TestOsvFindingsCarrySource(t *testing.T) {
+	// An OSV finding names the manager that installed the package, so the
+	// remediation tip can be the exact upgrade command.
+	tg := Target{Name: "requests", Version: "2.28.0", Ecosystem: "PyPI", Source: "pip"}
+	vulns := []osv.Vuln{
+		{ID: "GHSA-x", Aliases: []string{"CVE-2024-1"},
+			Severity: []osv.Severity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}}},
+	}
+	findings := osvFindings(tg, vulns)
+	if len(findings) != 1 {
+		t.Fatalf("findings = %+v, want 1", findings)
+	}
+	if findings[0].Source != "pip" {
+		t.Fatalf("finding Source = %q, want pip", findings[0].Source)
+	}
+}
+
 func TestCPEAccepted(t *testing.T) {
 	if !CPEAccepted(true, "apple") {
 		t.Fatal("apple app should accept apple vendor")

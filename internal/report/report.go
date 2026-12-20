@@ -26,6 +26,11 @@ const SchemaVersion = 1
 type Finding struct {
 	App        string `json:"app"`
 	AppVersion string `json:"appVersion"`
+	// Source names the inventory the finding came from — the package or
+	// formula manager that installed the software ("homebrew", "dpkg",
+	// "pip", …) — so remediation can turn it into the exact upgrade
+	// command. Empty for the built-in OS target and browser extensions.
+	Source string `json:"source,omitempty"`
 	// Extension marks findings whose target is a browser extension rather
 	// than an application.
 	Extension     bool     `json:"extension,omitempty"`
@@ -131,11 +136,12 @@ type RiskAssessment struct {
 }
 
 // buildFinding converts an NVD CVE that matched a target into a Finding.
-func BuildFinding(app, appVersion string, extension bool, cve nvd.CVE, affectedRange string) Finding {
+func BuildFinding(app, appVersion, source string, extension bool, cve nvd.CVE, affectedRange string) Finding {
 	metric := bestMetric(cve)
 	return Finding{
 		App:           app,
 		AppVersion:    appVersion,
+		Source:        source,
 		Extension:     extension,
 		CVEID:         cve.ID,
 		Severity:      metric.Severity,

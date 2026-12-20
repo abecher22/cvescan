@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/abecher22/cvescan/internal/ack"
+	"github.com/abecher22/cvescan/internal/nvd"
 )
 
 func closeEnough(a, b float64) bool {
@@ -395,5 +396,51 @@ func TestJSONCarriesAcknowledged(t *testing.T) {
 	}
 	if out.Acknowledged != 1 || !out.Findings[0].Acknowledged {
 		t.Fatalf("round trip lost the acknowledgement: %+v", out)
+	}
+}
+
+func TestBuildFindingCarriesSource(t *testing.T) {
+	// The finding names the manager that installed the software, so
+	// remediation can turn it into the exact upgrade command.
+	cve := nvd.CVE{ID: "CVE-2026-0001"}
+	f := BuildFinding("openssl@3", "3.5.1", "homebrew", false, cve, "<3.5.2")
+	if f.Source != "homebrew" {
+		t.Fatalf("Source = %q, want homebrew", f.Source)
+	}
+	if f.CVEID != "CVE-2026-0001" || f.App != "openssl@3" {
+		t.Fatalf("finding = %+v", f)
+	}
+}
+
+func TestJSONCarriesSource(t *testing.T) {
+	// The source rides along in the document, so a consumer can tell which
+	// manager installed what.
+	in := &Result{Findings: []Finding{
+		{App: "openssl@3", CVEID: "CVE-1", Severity: "HIGH", Score: 7.5, Source: "homebrew"},
+		{App: "Safari", CVEID: "CVE-2", Severity: "LOW", Score: 3.0},
+	}}
+	in.Summarize()
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, in, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `"source": "homebrew"`) {
+		t.Fatalf("JSON is missing the source:\n%s", buf.String())
+	}
+	// An app bundle carries no source: the key is omitted, not empty.
+	if strings.Contains(buf.String(), `"source": ""`) {
+		t.Fatalf("JSON should omit the empty source:\n%s", buf.String())
+	}
+	// The source survives a round trip through Load.
+	path := filepath.Join(t.TempDir(), "results.json")
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Findings) != 2 || out.Findings[0].Source != "homebrew" {
+		t.Fatalf("round trip lost the source: %+v", out.Findings)
 	}
 }

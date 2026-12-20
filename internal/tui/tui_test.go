@@ -223,6 +223,23 @@ func TestOpenDetailShowsRuleTips(t *testing.T) {
 	}
 }
 
+func TestOpenDetailShowsUpgradeCommand(t *testing.T) {
+	// A finding from a managed inventory carries the exact upgrade
+	// command in the detail pane's recommendations.
+	f := report.Finding{
+		App: "openssl@3", AppVersion: "3.5.1", Source: "homebrew",
+		CVEID: "CVE-2026-0003", Severity: "HIGH", Score: 7.5, AffectedRange: "<3.5.2",
+	}
+	m := newTUIModel(&report.Result{Findings: []report.Finding{f}})
+	m.width, m.height = 100, 40
+	m.mode = tuiDetail
+	m.openDetail()
+	view := m.View()
+	if !strings.Contains(view, "Upgrade with: brew upgrade openssl@3") {
+		t.Fatalf("view missing the upgrade command:\n%s", view)
+	}
+}
+
 func TestAskAIWithoutKey(t *testing.T) {
 	old := aiClient
 	aiClient = remediate.NewClientWith("", "http://example.invalid", nil, nil)
@@ -661,7 +678,7 @@ func TestBuildFindingPopulatesExtendedFields(t *testing.T) {
 			}},
 		},
 	}
-	f := report.BuildFinding("Safari", "18.0", false, cve, "<18.1")
+	f := report.BuildFinding("Safari", "18.0", "", false, cve, "<18.1")
 	if f.CVEID != "CVE-2026-9999" || f.Score != 9.1 || f.Severity != "CRITICAL" {
 		t.Fatalf("basic fields: %+v", f)
 	}

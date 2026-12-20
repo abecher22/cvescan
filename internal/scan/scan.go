@@ -75,6 +75,12 @@ type Target struct {
 	Version string
 	// Path is the app bundle location, used for the developer cross-check.
 	Path string
+	// Source names the inventory the target came from — the package or
+	// formula manager that installed it ("homebrew", "dpkg", "pip", …). It
+	// is "" for the built-in OS target and browser extensions, which have no
+	// manager to upgrade through. Remediation turns it into the exact
+	// upgrade command.
+	Source string
 	// AppleApp marks Apple system applications. They may only match
 	// Apple-vendor CPEs; a non-Apple match is a name collision.
 	AppleApp bool
@@ -928,6 +934,7 @@ func buildTargets(ctx context.Context, apps []inventory.App, osVersion string, o
 			Name:      a.Name,
 			Version:   a.Version,
 			Path:      a.Path,
+			Source:    a.Source,
 			AppleApp:  appleApp,
 			Ecosystem: inventory.Ecosystem(a.Source),
 		}
@@ -1045,7 +1052,7 @@ func scanTarget(ctx context.Context, client *nvd.Client, t Target, verbose bool)
 	var findings []report.Finding
 	for _, cve := range cves {
 		if affected, rng := match.ConfigurationsAffect(cve.Configurations, prod, installed); affected {
-			findings = append(findings, report.BuildFinding(t.Name, t.Version, t.Extension, cve, rng))
+			findings = append(findings, report.BuildFinding(t.Name, t.Version, t.Source, t.Extension, cve, rng))
 		}
 	}
 	return outcome{findings: findings, cpeTitle: title}, nil
@@ -1123,6 +1130,7 @@ func osvFinding(t Target, v osv.Vuln) report.Finding {
 	f := report.Finding{
 		App:           t.Name,
 		AppVersion:    version,
+		Source:        t.Source,
 		CVEID:         v.CVEAlias(),
 		Severity:      info.Severity,
 		Score:         info.Score,
