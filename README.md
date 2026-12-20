@@ -228,6 +228,12 @@ is piped) it falls back to a per-app progress list.
 | `--verbose` | off | Show skipped apps and the CPE each app resolved to |
 | `--version` | off | Print the cvescan version and exit |
 | `--completion` | — | Print a shell completion script (`bash`, `zsh`, or `fish`) and exit — see [Shell completion](#shell-completion) |
+| `--ack` | — | Acknowledge a CVE — write it to the acknowledgement list — and exit (see [Acknowledging CVEs](#acknowledging-cves)) |
+| `--unack` | — | Remove a CVE's acknowledgements from the list and exit |
+| `--list-acks` | off | Print the acknowledgement list and exit |
+| `--ack-app` | — | Scope `--ack`/`--unack` to one app; the default covers every app |
+| `--ack-reason` | — | Reason recorded with `--ack` |
+| `--ack-expires` | — | Expiry for `--ack`: a date such as `2027-01-01` |
 
 ## Config file
 
@@ -348,6 +354,19 @@ again to remove the acknowledgement. Acknowledged rows render dimmed with
 a ✓ beside the CVE, the header tally counts them, and the detail pane
 shows when, why, and until when each was recorded.
 
+The same list is manageable without the TUI — the operations act on the
+list and exit, none of them scans:
+
+```sh
+./bin/cvescan --ack CVE-2021-44228 --ack-app Log4j \
+  --ack-reason "not reachable in our configuration" \
+  --ack-expires 2027-01-01   # acknowledge; the scope and expiry are optional
+./bin/cvescan --list-acks    # print the list, expired entries marked
+./bin/cvescan --unack CVE-2021-44228            # remove every entry for the CVE
+./bin/cvescan --unack CVE-2021-44228 --ack-app Log4j   # or just the entries
+                                                        # suppressing that app
+```
+
 The list lives in a YAML file next to the config file —
 `~/Library/Application Support/cvescan/acknowledged.yaml` on a Mac,
 `~/.config/cvescan/acknowledged.yaml` on Linux — and can be hand-edited;
@@ -364,8 +383,8 @@ The list lives in a YAML file next to the config file —
 A finding is suppressed when its CVE matches and the entry's `app` is
 empty or matches (case-insensitive). Entries past `expires` stop
 acknowledging but stay in the file until the next edit replaces or removes
-them. The TUI writes entries scoped to the finding's app; a hand-written
-entry with no `app` covers the CVE everywhere.
+them. The TUI and `--ack` write entries scoped to the finding's app (or to
+`--ack-app`); an entry with no `app` covers the CVE everywhere.
 
 ## SARIF output
 

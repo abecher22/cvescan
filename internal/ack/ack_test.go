@@ -264,3 +264,76 @@ func TestFindReturnsFirstMatch(t *testing.T) {
 		t.Fatal("Find should not match an unknown CVE")
 	}
 }
+
+func TestRemoveCVEDropsEveryScope(t *testing.T) {
+	// RemoveCVE clears the CVE entirely, whatever its app scope, while
+	// RemoveCVE's sibling Remove follows the rule that suppresses one
+	// finding. The other CVEs stay.
+	path := at(t)
+	if _, err := AddAt(path, Entry{CVE: "CVE-2026-0001", App: "Safari"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddAt(path, Entry{CVE: "CVE-2026-0001"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddAt(path, Entry{CVE: "CVE-2026-0002", App: "Chrome"}); err != nil {
+		t.Fatal(err)
+	}
+	entries, removed, err := RemoveCVEAt(path, "CVE-2026-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !removed {
+		t.Fatal("removal should report that something was removed")
+	}
+	if len(entries) != 1 || entries[0].CVE != "CVE-2026-0002" {
+		t.Fatalf("entries = %+v, want the other CVE only", entries)
+	}
+}
+
+func TestRemoveCVEMissingIsNotAnError(t *testing.T) {
+	path := at(t)
+	if _, err := AddAt(path, Entry{CVE: "CVE-2026-0001", App: "Safari"}); err != nil {
+		t.Fatal(err)
+	}
+	entries, removed, err := RemoveCVEAt(path, "CVE-2026-9999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed {
+		t.Fatal("nothing matches, so nothing was removed")
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %+v, want the list untouched", entries)
+	}
+}
+
+func TestAddRejectsInvalidExpiry(t *testing.T) {
+	// The expiry is validated before the write, so a malformed one never
+	// lands in a file the next load would reject.
+	path := at(t)
+	_, err := AddAt(path, Entry{CVE: "CVE-2026-0001", Expires: "soon"})
+	if err == nil || !strings.Contains(err.Error(), "invalid expiry") {
+		t.Fatalf("err = %v, want the invalid-expiry error", err)
+	}
+	// The file was not created.
+	if _, err := LoadAt(path); err != nil && !os.IsNotExist(err) {
+		t.Fatalf("load after the rejected write: %v", err)
+	}
+}
+
+func TestIsExpired(t *testing.T) {
+	e := Entry{CVE: "CVE-2026-0001", Expires: "2026-06-01"}
+	before := time.Date(2026, 5, 31, 0, 0, 0, 0, time.UTC)
+	on := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	if e.IsExpired(before) {
+		t.Fatal("an unexpired entry should not read as expired")
+	}
+	if !e.IsExpired(on) {
+		t.Fatal("the entry should read as expired on its expiry date")
+	}
+	none := Entry{CVE: "CVE-2026-0001"}
+	if none.IsExpired(on) {
+		t.Fatal("an entry with no expiry never expires")
+	}
+}

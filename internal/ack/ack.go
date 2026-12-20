@@ -160,6 +160,13 @@ func AddAt(path string, e Entry) ([]Entry, error) {
 	if e.CVE == "" {
 		return nil, fmt.Errorf("acknowledging: no CVE ID given")
 	}
+	if strings.TrimSpace(e.Expires) != "" {
+		// The expiry is validated before the write, so a malformed one
+		// never lands in a file the next load would reject.
+		if _, err := parseExpires(e.Expires); err != nil {
+			return nil, err
+		}
+	}
 	if e.Acknowledged == "" {
 		e.Acknowledged = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -219,6 +226,43 @@ func RemoveAt(path, cveID, app string) ([]Entry, bool, error) {
 	return kept, true, nil
 }
 
+// RemoveCVE drops every entry acknowledging the CVE at the default path —
+// whatever its app scope — and returns the updated list and whether anything
+// was removed. It is the whole-CVE counterpart of Remove: Remove follows
+// the rule that suppresses one finding, this one clears the CVE entirely.
+func RemoveCVE(cveID string) ([]Entry, bool, error) {
+	path, err := DefaultPath()
+	if err != nil {
+		return nil, false, err
+	}
+	return RemoveCVEAt(path, cveID)
+}
+
+// RemoveCVEAt drops every entry acknowledging the CVE at path; see
+// RemoveCVE.
+func RemoveCVEAt(path, cveID string) ([]Entry, bool, error) {
+	entries, err := LoadAt(path)
+	if err != nil {
+		return nil, false, err
+	}
+	kept := make([]Entry, 0, len(entries))
+	removed := false
+	for _, e := range entries {
+		if strings.EqualFold(strings.TrimSpace(e.CVE), strings.TrimSpace(cveID)) {
+			removed = true
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if !removed {
+		return entries, false, nil
+	}
+	if err := SaveAt(path, kept); err != nil {
+		return nil, false, err
+	}
+	return kept, true, nil
+}
+
 // Find returns the first entry acknowledging the CVE for the app, whether
 // scoped to it or written for every app.
 func Find(entries []Entry, cveID, app string) (Entry, bool) {
@@ -234,12 +278,12 @@ func Find(entries []Entry, cveID, app string) (Entry, bool) {
 // now: the CVE matches case-insensitively, the entry's app is empty or
 // matches case-insensitively, and the entry has not expired.
 func (e Entry) Matches(cveID, app string, now time.Time) bool {
-	return matchesScope(e, cveID, app) && !e.expired(now)
+	return matchesScope(e, cveID, app) && !e.IsExpired(now)
 }
 
-// expired reports whether the entry's expiry date has passed. An entry with
-// no expiry never expires; LoadAt has already validated the format.
-func (e Entry) expired(now time.Time) bool {
+// IsExpired reports whether the entry's expiry date has passed. An entry
+// with no expiry never expires.
+func (e Entry) IsExpired(now time.Time) bool {
 	if strings.TrimSpace(e.Expires) == "" {
 		return false
 	}

@@ -98,6 +98,10 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if f.cleanCache {
 		return cleanCacheRun(stdout)
 	}
+	if f.ackCVE != "" || f.unackCVE != "" || f.listAcks ||
+		f.ackApp != "" || f.ackReason != "" || f.ackExpires != "" {
+		return ackRun(f, stdout, stderr)
+	}
 
 	if err := resolveOptions(f); err != nil {
 		fmt.Fprintln(stderr, "cvescan:", err)
@@ -125,6 +129,15 @@ type flags struct {
 	completion  string
 	configPath  string
 	set         map[string]bool
+
+	// The acknowledgement-list operations: each acts on the list and
+	// exits; none of them scans.
+	ackCVE     string
+	unackCVE   string
+	listAcks   bool
+	ackApp     string
+	ackReason  string
+	ackExpires string
 }
 
 // parseFlags parses the command line into a flags value. It uses a local
@@ -171,6 +184,12 @@ func newFlagSet(f *flags, stderr io.Writer) *flag.FlagSet {
 	fs.BoolVar(&f.showVersion, "version", false, "print the cvescan version and exit")
 	fs.BoolVar(&f.cleanCache, "clean-cache", false, "remove every cached response, CVE store, and remediation entry, and exit (the scan history is kept)")
 	fs.StringVar(&f.completion, "completion", "", "print a shell completion script (bash, zsh, fish) and exit")
+	fs.StringVar(&f.ackCVE, "ack", "", "acknowledge a CVE — write it to the acknowledgement list — and exit")
+	fs.StringVar(&f.unackCVE, "unack", "", "remove a CVE's acknowledgements from the list and exit")
+	fs.BoolVar(&f.listAcks, "list-acks", false, "print the acknowledgement list and exit")
+	fs.StringVar(&f.ackApp, "ack-app", "", "scope --ack/--unack to one app; the default covers every app")
+	fs.StringVar(&f.ackReason, "ack-reason", "", "reason recorded with --ack")
+	fs.StringVar(&f.ackExpires, "ack-expires", "", "expiry for --ack: a date such as 2027-01-01")
 	return fs
 }
 
@@ -381,6 +400,136 @@ func cleanCacheRun(stdout io.Writer) int {
 			entr = "entry"
 		}
 		fmt.Fprintf(stdout, "cvescan: removed %d cache %s from %s\n", n, entr, cache.Dir())
+	}
+	return 0
+}
+
+// ackRun handles the acknowledgement-list operations — --ack, --unack, and
+// --list-acks. Each acts on the list and exits; none of them scans. The
+// operations are mutually exclusive, and the modifiers belong to --ack or
+// --unack.
+func ackRun(f *flags, stdout, stderr io.Writer) int {
+	ops := 0
+	for _, on := range []bool{f.ackCVE != "", f.unackCVE != "", f.listAcks} {
+		if on {
+			ops++
+		}
+	}
+	if ops > 1 {
+		fmt.Fprintln(stderr, "cvescan: choose one of --ack, --unack, or --list-acks, not more")
+		return 1
+	}
+	if ops == 0 {
+		fmt.Fprintln(stderr, "cvescan: --ack-app, --ack-reason, and --ack-expires need --ack or --unack")
+		return 1
+	}
+	switch {
+	case f.listAcks:
+		return listAcksRun(stdout, stderr)
+	case f.ackCVE != "":
+		return ackAddRun(f, stdout, stderr)
+	default:
+		return ackRemoveRun(f, stdout, stderr)
+	}
+}
+
+// ackAddRun writes one acknowledgement to the list: the CVE, its app scope
+// (empty covers every app), the reason, and the optional expiry. The list
+// validates the expiry before the write, so a malformed one is the run's
+// error.
+func ackAddRun(f *flags, stdout, stderr io.Writer) int {
+	e := ack.Entry{
+		CVE:     f.ackCVE,
+		App:     f.ackApp,
+		Reason:  f.ackReason,
+		Expires: f.ackExpires,
+	}
+	if _, err := ack.Add(e); err != nil {
+		fmt.Fprintln(stderr, "cvescan:", err)
+		return 1
+	}
+	scope := "every app"
+	if app := strings.TrimSpace(f.ackApp); app != "" {
+		scope = app
+	}
+	fmt.Fprintf(stdout, "cvescan: acknowledged %s for %s\n", strings.TrimSpace(f.ackCVE), scope)
+	return 0
+}
+
+// ackRemoveRun drops a CVE's acknowledgements: every entry when no app is
+// named, the entries suppressing that app's findings — its own and any
+// written for every app — when one is. Removing nothing is not an error:
+// the run says so and exits 0.
+func ackRemoveRun(f *flags, stdout, stderr io.Writer) int {
+	cve := strings.TrimSpace(f.unackCVE)
+	app := strings.TrimSpace(f.ackApp)
+	var (
+		removed bool
+		err     error
+	)
+	if app != "" {
+		_, removed, err = ack.Remove(cve, app)
+	} else {
+		_, removed, err = ack.RemoveCVE(cve)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "cvescan:", err)
+		return 1
+	}
+	if !removed {
+		fmt.Fprintf(stdout, "cvescan: no acknowledgement found for %s\n", cve)
+		return 0
+	}
+	if app != "" {
+		fmt.Fprintf(stdout, "cvescan: removed the acknowledgement of %s for %s\n", cve, app)
+	} else {
+		fmt.Fprintf(stdout, "cvescan: removed the acknowledgements of %s\n", cve)
+	}
+	return 0
+}
+
+// listAcksRun prints the acknowledgement list: the file's location and one
+// line per entry, expired ones marked. An empty or missing list is not an
+// error: the run says so.
+func listAcksRun(stdout, stderr io.Writer) int {
+	entries, err := ack.Load()
+	if err != nil {
+		fmt.Fprintln(stderr, "cvescan:", err)
+		return 1
+	}
+	path, err := ack.DefaultPath()
+	if err != nil {
+		fmt.Fprintln(stderr, "cvescan:", err)
+		return 1
+	}
+	if len(entries) == 0 {
+		fmt.Fprintf(stdout, "cvescan: the acknowledgement list is empty (%s)\n", path)
+		return 0
+	}
+	noun := "acknowledgements"
+	if len(entries) == 1 {
+		noun = "acknowledgement"
+	}
+	fmt.Fprintf(stdout, "cvescan: %d %s in %s\n\n", len(entries), noun, path)
+	fmt.Fprintf(stdout, "  %-16s  %-20s  %s\n", "CVE", "APP", "REASON")
+	now := time.Now()
+	for _, e := range entries {
+		scope := "every app"
+		if app := strings.TrimSpace(e.App); app != "" {
+			scope = app
+		}
+		reason := strings.TrimSpace(e.Reason)
+		if reason == "" {
+			reason = "no reason given"
+		}
+		if exp := strings.TrimSpace(e.Expires); exp != "" {
+			reason += "  (expires " + exp
+			if e.IsExpired(now) {
+				reason += " — expired"
+			}
+			reason += ")"
+		}
+		fmt.Fprintf(stdout, "  %-16s  %-20s  %s\n", e.CVE, scope, reason)
 	}
 	return 0
 }

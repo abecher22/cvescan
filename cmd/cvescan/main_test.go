@@ -880,3 +880,233 @@ func TestRunMainFlagBeatsConfig(t *testing.T) {
 		t.Errorf("Workers = %d, want 3 (flag wins over config)", captured.Workers)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// --ack / --unack / --list-acks
+// ---------------------------------------------------------------------------
+
+// ackHome isolates the acknowledgement list in a fresh temp directory: the
+// list lives in the user's config directory, and no test may touch the real
+// one.
+func ackHome(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+}
+
+// noScan fails the test if the run reaches the scan step: the ack
+// operations act on the list and exit.
+func noScan(t *testing.T) {
+	t.Helper()
+	old := executeScan
+	executeScan = func(context.Context, scan.Options, func(scan.Event)) (*report.Result, error) {
+		t.Error("the ack operation reached the scan step")
+		return nil, nil
+	}
+	t.Cleanup(func() { executeScan = old })
+}
+
+func TestRunMainAck(t *testing.T) {
+	ackHome(t)
+	noScan(t)
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{
+		"--ack", "CVE-2021-44228", "--ack-app", "Log4j", "--ack-reason", "not reachable",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0\nstderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "acknowledged CVE-2021-44228 for Log4j") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	// The entry landed on disk, scoped to the app with its reason.
+	entries, err := ack.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].CVE != "CVE-2021-44228" ||
+		entries[0].App != "Log4j" || entries[0].Reason != "not reachable" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if entries[0].Acknowledged == "" {
+		t.Fatal("the entry should carry the acknowledgement time")
+	}
+}
+
+func TestRunMainAckGlobalAndExpiry(t *testing.T) {
+	ackHome(t)
+	noScan(t)
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{
+		"--ack", "CVE-2021-44228", "--ack-reason", "accepted", "--ack-expires", "2027-01-01",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0\nstderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "for every app") {
+		t.Fatalf("stdout = %q, want the global scope", stdout.String())
+	}
+	entries, err := ack.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].App != "" || entries[0].Expires != "2027-01-01" {
+		t.Fatalf("entries = %+v", entries)
+	}
+}
+
+func TestRunMainAckInvalidExpiry(t *testing.T) {
+	ackHome(t)
+	noScan(t)
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{
+		"--ack", "CVE-2021-44228", "--ack-expires", "soon",
+	}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "invalid expiry") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+	// Nothing was written.
+	entries, err := ack.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("entries = %+v, want none", entries)
+	}
+}
+
+func TestRunMainUnack(t *testing.T) {
+	ackHome(t)
+	noScan(t)
+	// Seed the CVE twice — scoped and global — plus an unrelated entry.
+	if _, err := ack.Add(ack.Entry{CVE: "CVE-2021-44228", App: "Log4j"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ack.Add(ack.Entry{CVE: "CVE-2021-44228"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ack.Add(ack.Entry{CVE: "CVE-2020-1111", App: "Chrome"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{"--unack", "CVE-2021-44228"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0\nstderr: %s", code, stderr.String())
+	}
+	// Both entries for the CVE are gone; the unrelated one stays.
+	entries, err := ack.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].CVE != "CVE-2020-1111" {
+		t.Fatalf("entries = %+v, want the unrelated entry only", entries)
+	}
+}
+
+func TestRunMainUnackScoped(t *testing.T) {
+	ackHome(t)
+	noScan(t)
+	if _, err := ack.Add(ack.Entry{CVE: "CVE-2021-44228", App: "Log4j"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ack.Add(ack.Entry{CVE: "CVE-2021-44228", App: "Chrome"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{
+		"--unack", "CVE-2021-44228", "--ack-app", "Log4j",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0\nstderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "for Log4j") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	// Only the Log4j entry went; Chrome's stays.
+	entries, err := ack.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].App != "Chrome" {
+		t.Fatalf("entries = %+v, want the Chrome entry only", entries)
+	}
+}
+
+func TestRunMainUnackMissing(t *testing.T) {
+	ackHome(t)
+	noScan(t)
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{"--unack", "CVE-2021-44228"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0 — removing nothing is not an error", code)
+	}
+	if !strings.Contains(stdout.String(), "no acknowledgement found") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestRunMainListAcks(t *testing.T) {
+	ackHome(t)
+	noScan(t)
+	if _, err := ack.Add(ack.Entry{
+		CVE: "CVE-2021-44228", App: "Log4j", Reason: "not reachable", Expires: "2027-01-01",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{"--list-acks"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0\nstderr: %s", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{"1 acknowledgement in", "CVE-2021-44228", "Log4j", "not reachable", "expires 2027-01-01"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRunMainListAcksEmpty(t *testing.T) {
+	ackHome(t)
+	noScan(t)
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{"--list-acks"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0", code)
+	}
+	if !strings.Contains(stdout.String(), "the acknowledgement list is empty") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestRunMainAckCombinations(t *testing.T) {
+	ackHome(t)
+	noScan(t)
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"ack and unack", []string{"--ack", "CVE-1", "--unack", "CVE-2"}, "choose one of --ack, --unack, or --list-acks"},
+		{"ack and list", []string{"--ack", "CVE-1", "--list-acks"}, "choose one of --ack, --unack, or --list-acks"},
+		{"modifier alone", []string{"--ack-reason", "orphan"}, "--ack-app, --ack-reason, and --ack-expires need --ack or --unack"},
+		{"app alone", []string{"--ack-app", "Log4j"}, "--ack-app, --ack-reason, and --ack-expires need --ack or --unack"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := runMain(context.Background(), c.args, &stdout, &stderr)
+			if code != 1 {
+				t.Errorf("code = %d, want 1", code)
+			}
+			if !strings.Contains(stderr.String(), c.want) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), c.want)
+			}
+		})
+	}
+}

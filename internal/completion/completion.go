@@ -51,6 +51,12 @@ var Flags = []Flag{
 	{Name: "version", Desc: "print the cvescan version and exit"},
 	{Name: "clean-cache", Desc: "remove every cached entry and exit"},
 	{Name: "completion", Desc: "print a shell completion script and exit", Values: []string{"bash", "zsh", "fish"}},
+	{Name: "ack", Desc: "acknowledge a CVE and write it to the list, then exit", Value: true},
+	{Name: "unack", Desc: "remove a CVE's acknowledgements from the list and exit", Value: true},
+	{Name: "list-acks", Desc: "print the acknowledgement list and exit"},
+	{Name: "ack-app", Desc: "scope --ack/--unack to one app", Value: true},
+	{Name: "ack-reason", Desc: "reason recorded with --ack", Value: true},
+	{Name: "ack-expires", Desc: "expiry for --ack, a date such as 2027-01-01", Value: true},
 }
 
 // Script returns the completion script for shell — bash, zsh, or fish — and
