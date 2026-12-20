@@ -70,6 +70,52 @@ jobs:
             exit 1
           fi
 
+  test-containers:
+    name: test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    # The rpm and pacman inventory paths are exercised against the real
+    # package databases of the distributions that use them. The distro
+    # tests stub the package managers, so this is the net that catches a
+    # parser that only works on one distribution's output.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: fedora
+            image: fedora:latest
+            pkgs: dnf install -y git
+          - name: arch
+            image: archlinux:latest
+            pkgs: pacman -Sy --noconfirm git
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Install git
+        # The base images are minimal, and checkout needs git in the
+        # container. Installing it is a no-op when the image has it.
+        run: ${{ matrix.pkgs }}
+
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test ./...
+
+      - name: Smoke test (offline)
+        # The inventory enumeration runs against the container's real
+        # package database: rpm on Fedora, pacman on Arch. No scan, no
+        # network: the SBOM export and the version are all it takes.
+        run: |
+          go build -o bin/cvescan ./cmd/cvescan
+          ./bin/cvescan --version
+          ./bin/cvescan --sbom spdx > /dev/null
+          ./bin/cvescan --sbom cyclonedx > /dev/null
+
   fuzz:
     name: fuzz
     runs-on: ubuntu-latest
