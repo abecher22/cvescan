@@ -328,7 +328,7 @@ func (m tuiModel) renderFooter() string {
 		keys = [][2]string{
 			{"j/k", "move"}, {"g/G", "top/bottom"}, {"/", "filter"},
 			{"S/o/a/v/c/f", "sort"},
-			{"s", "software"}, {"R", "rescan"}, {"enter", "details"},
+			{"s", "software"}, {"R", "rescan"}, {"r", "resume"}, {"enter", "details"},
 			{"y", "yank"}, {"?", "help"}, {"q", "quit"},
 		}
 	}
@@ -365,6 +365,7 @@ func (m tuiModel) renderHelp() string {
 		{"(same key again)", "reverse the direction"},
 		{"s", "installed software"},
 		{"R", "rescan from scratch"},
+		{"r", "resume interrupted scan"},
 		{"enter / d", "CVE details"},
 		{"y", "yank CVE as JSON"},
 		{"?", "this help"},

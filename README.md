@@ -222,6 +222,7 @@ is piped) it falls back to a per-app progress list.
 | `--api-key` | `$NVD_API_KEY` | NVD API key |
 | `--timeout` | 90s | Per-request HTTP timeout |
 | `--workers` | adaptive | Parallel scan workers (default: 4 without an API key, 16 with one) |
+| `--resume` | off | Resume an interrupted scan from its checkpoint instead of scanning again |
 | `--config` | — | Path to a YAML config file (default: the cvescan config directory — see [Config file](#config-file)) |
 | `--verbose` | off | Show skipped apps and the CPE each app resolved to |
 | `--version` | off | Print the cvescan version and exit |
@@ -680,6 +681,7 @@ Keys (k9s conventions):
 | `S` / `o` / `a` / `v` / `c` / `f` | sort by severity / score / app / version / CVE / affected range |
 | `s` | installed software screen |
 | `R` | rescan from scratch (cancels a scan in progress) |
+| `r` | resume an interrupted scan from its checkpoint |
 | `enter` / `d` | open CVE details |
 | `y` | yank the selected CVE as JSON (system clipboard) |
 | `?` | help |

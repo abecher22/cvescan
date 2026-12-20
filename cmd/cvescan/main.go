@@ -163,6 +163,7 @@ func newFlagSet(f *flags, stderr io.Writer) *flag.FlagSet {
 	fs.StringVar(&f.opts.APIKey, "api-key", os.Getenv("NVD_API_KEY"), "NVD API key (defaults to $NVD_API_KEY)")
 	fs.DurationVar(&f.opts.Timeout, "timeout", 90*time.Second, "timeout for a single NVD request")
 	fs.IntVar(&f.opts.Workers, "workers", 0, "parallel scan workers (default: 4 without an API key, 16 with one)")
+	fs.BoolVar(&f.opts.Resume, "resume", false, "resume an interrupted scan from its checkpoint instead of re-scanning")
 	fs.StringVar(&f.configPath, "config", "", "path to a YAML config file (default: the cvescan config directory)")
 	fs.BoolVar(&f.opts.Verbose, "verbose", false, "show extra detail (skipped apps, resolved CPEs)")
 	fs.BoolVar(&f.showVersion, "version", false, "print the cvescan version and exit")

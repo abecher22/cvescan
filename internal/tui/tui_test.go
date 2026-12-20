@@ -1129,3 +1129,109 @@ func TestSortActiveColumnUnderlined(t *testing.T) {
 		t.Fatalf("after sorting by score, SCORE column key %q != sort key %q", sortTitleKey("SCORE"), m.sortKey)
 	}
 }
+
+func TestResumePrompt(t *testing.T) {
+	old := hasCheckpoint
+	hasCheckpoint = func() bool { return true }
+	t.Cleanup(func() { hasCheckpoint = old })
+
+	started := make(chan scan.Options, 1)
+	oldRunner := scanRunner
+	scanRunner = func(ctx context.Context, opts scan.Options, emit func(scan.Event)) error {
+		select {
+		case started <- opts:
+		default:
+		}
+		emit(scan.Event{Kind: scan.EvDone, Result: &report.Result{}})
+		return nil
+	}
+	t.Cleanup(func() { scanRunner = oldRunner })
+
+	m := newTUIModel(nil)
+	m.width, m.height = 120, 40
+
+	// r offers the resume when a checkpoint exists.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	m = updated.(tuiModel)
+	if !m.resumePrompt || !strings.Contains(m.note, "resume") {
+		t.Fatalf("after r: prompt=%v note=%q", m.resumePrompt, m.note)
+	}
+
+	// Anything other than y cancels the prompt.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	m = updated.(tuiModel)
+	if m.resumePrompt {
+		t.Fatal("n should cancel the resume prompt")
+	}
+
+	// r again, then y: the scan restarts with Resume set.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	m = updated.(tuiModel)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	m = updated.(tuiModel)
+	select {
+	case opts := <-started:
+		if !opts.Resume {
+			t.Fatal("the resumed scan must carry Resume")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("resume did not restart the scan")
+	}
+}
+
+func TestResumeWithoutCheckpoint(t *testing.T) {
+	old := hasCheckpoint
+	hasCheckpoint = func() bool { return false }
+	t.Cleanup(func() { hasCheckpoint = old })
+
+	m := newTUIModel(nil)
+	m.width, m.height = 120, 40
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	m = updated.(tuiModel)
+	if m.resumePrompt {
+		t.Fatal("r must not prompt when no checkpoint exists")
+	}
+	if !strings.Contains(m.note, "no interrupted scan") {
+		t.Fatalf("note = %q, want the no-checkpoint note", m.note)
+	}
+}
+
+func TestScanETAStatusLine(t *testing.T) {
+	m := newTUIModel(nil)
+	m.width, m.height = 120, 40
+	m.scanStart = time.Now().Add(-30 * time.Second)
+
+	start := scan.Event{Kind: scan.EvTargetStart, Current: 10, Total: 100, Name: "openssl"}
+	updated, _ := m.Update(scanMsg{seq: m.scanSeq, ev: start})
+	m = updated.(tuiModel)
+	if !strings.Contains(m.note, "ETA") {
+		t.Fatalf("note = %q, want an ETA", m.note)
+	}
+
+	// A resumed run withholds the estimate: its replayed targets complete
+	// near-instantly and would skew the rate.
+	m.scanOpts.Resume = true
+	updated, _ = m.Update(scanMsg{seq: m.scanSeq, ev: start})
+	m = updated.(tuiModel)
+	if strings.Contains(m.note, "ETA") {
+		t.Fatalf("resumed scan note = %q, want no ETA", m.note)
+	}
+}
+
+func TestFormatDuration(t *testing.T) {
+	cases := []struct {
+		d    time.Duration
+		want string
+	}{
+		{45 * time.Second, "45s"},
+		{90 * time.Second, "1m30s"},
+		{59*time.Minute + 5*time.Second, "59m05s"},
+		{2 * time.Hour, "2h00m"},
+		{90 * time.Minute, "1h30m"},
+	}
+	for _, c := range cases {
+		if got := formatDuration(c.d); got != c.want {
+			t.Errorf("formatDuration(%v) = %q, want %q", c.d, got, c.want)
+		}
+	}
+}

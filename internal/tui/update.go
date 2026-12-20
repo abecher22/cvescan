@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -32,6 +33,7 @@ func (m *tuiModel) beginScan(useInventory bool) tea.Cmd {
 	m.scanCancel = cancel
 	m.scanSeq++
 	seq := m.scanSeq
+	m.scanStart = time.Now()
 	opts := m.scanOpts
 	if useInventory && m.bundle != nil {
 		opts.Inventory = m.bundle
@@ -231,6 +233,22 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleFilterKey(msg)
 	}
 
+	// The resume confirmation owns every key until it is answered: y
+	// resumes, q quits, anything else cancels.
+	if m.resumePrompt {
+		m.resumePrompt = false
+		switch msg.String() {
+		case "y", "Y":
+			m.scanOpts.Resume = true
+			return m.rescan()
+		case "q", "ctrl+c":
+			return m, tea.Quit
+		default:
+			m.note = "resume cancelled"
+		}
+		return m, nil
+	}
+
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
@@ -270,6 +288,13 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.enterSoftware()
 	case "R":
 		return m.rescan()
+	case "r":
+		if hasCheckpoint() {
+			m.resumePrompt = true
+			m.note = "resume the interrupted scan? [y/N]"
+		} else {
+			m.note = "no interrupted scan to resume"
+		}
 	case "y":
 		return m.yankSelected()
 	case "S":
@@ -652,6 +677,12 @@ func (m tuiModel) handleScanEvent(e scan.Event) (tea.Model, tea.Cmd) {
 		m.scanCurrent, m.scanTotal = e.Current, e.Total
 		m.scanName = e.Name
 		m.note = fmt.Sprintf("scanning %d/%d — %s", e.Current, e.Total, e.Name)
+		if eta := m.scanETA(e.Current, e.Total); eta != "" {
+			// The ETA goes ahead of the target name: the status line is
+			// truncated from the end, so the name takes the cut, not the
+			// estimate.
+			m.note = fmt.Sprintf("scanning %d/%d (ETA %s) — %s", e.Current, e.Total, eta, e.Name)
+		}
 	case scan.EvTargetDone:
 		if e.Err != nil {
 			m.note = fmt.Sprintf("%s %s — error: %v", e.Name, e.Version, e.Err)
@@ -675,6 +706,32 @@ func (m tuiModel) handleScanEvent(e scan.Event) (tea.Model, tea.Cmd) {
 		m.note = fmt.Sprintf("error: %v", e.Err)
 	}
 	return m, m.rearmScan()
+}
+
+// scanETA estimates how long the live scan has left, from the rate of
+// targets completed so far. It is heuristic — the NVD rate limit makes the
+// early rate unrepresentative — and is withheld on resumed runs, whose
+// replayed targets complete near-instantly and would skew the estimate.
+func (m tuiModel) scanETA(current, total int) string {
+	if m.scanOpts.Resume || m.scanStart.IsZero() || current <= 0 || total <= current {
+		return ""
+	}
+	elapsed := time.Since(m.scanStart)
+	left := time.Duration(float64(elapsed) * float64(total-current) / float64(current))
+	return formatDuration(left)
+}
+
+// formatDuration renders a duration for the status line: "35s", "2m05s",
+// or "1h04m".
+func formatDuration(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+	default:
+		return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+	}
 }
 
 // yankSelected copies the selected finding as JSON to the system clipboard.

@@ -11,7 +11,8 @@ package tui
 //
 // Keys follow k9s conventions: j/k to move, g/G to the ends, / to filter,
 // enter or d for details, a for AI remediation tips, y to yank, s for the
-// software screen, R to rescan, ? for help, q to quit.
+// software screen, R to rescan, r to resume an interrupted scan, ? for
+// help, q to quit.
 //
 // The package is split by concern: model.go holds the state and the shared
 // list window, update.go the message and key handling, view.go the screen

@@ -4,15 +4,18 @@ package scan
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/cache"
 	"github.com/abecher22/cvescan/internal/distro"
 	"github.com/abecher22/cvescan/internal/extensions"
 	"github.com/abecher22/cvescan/internal/identity"
@@ -35,6 +38,11 @@ type Options struct {
 	NoExtensions bool
 	TUI          bool
 	NoTUI        bool
+
+	// Resume resumes a prior interrupted scan from its checkpoint when the
+	// checkpoint targets the same OS and release. It is ignored when no
+	// usable checkpoint exists, so a fresh run is unaffected.
+	Resume bool
 
 	// SBOM names the SBOM format to export (--sbom spdx, --sbom cyclonedx).
 	// It is an export mode, not a scan: the run enumerates the inventory and
@@ -105,6 +113,143 @@ type outcome struct {
 	findings []report.Finding
 	skipped  bool
 	cpeTitle string
+}
+
+// checkpointKey is the cache entry holding the scan checkpoint, and
+// checkpointTTL is how long a checkpoint stays usable across runs.
+const (
+	checkpointKey = "scan-checkpoint.json"
+	checkpointTTL = 24 * time.Hour
+)
+
+// Checkpoint is the on-disk record of a partially completed scan: which OS
+// release the targets were built for, and the completed targets keyed by
+// target key. A resumed run replays the completed targets and rescans the
+// targets that never finished.
+type Checkpoint struct {
+	OS      string                      `json:"os"`
+	Release string                      `json:"release"`
+	Targets map[string]checkpointTarget `json:"targets"`
+}
+
+// checkpointTarget is the completed outcome of one target: its findings,
+// whether it was skipped, and the CPE title a CPE hit carries. All three are
+// needed to replay the target exactly as the interrupted run would have.
+type checkpointTarget struct {
+	Findings []report.Finding `json:"findings"`
+	Skipped  bool             `json:"skipped"`
+	CPETitle string           `json:"cpeTitle,omitempty"`
+}
+
+// checkpointCache is the disk cache the checkpoint is stored under. It is
+// built lazily so merely importing the package never touches the disk.
+var checkpointCache = sync.OnceValue(func() *cache.Cache {
+	return cache.New()
+})
+
+// targetKey is the checkpoint key for a target: every field that decides the
+// queries it runs, so a resumed run rebuilds the same targets and matches the
+// same entries.
+func targetKey(t Target) string {
+	return strings.Join([]string{
+		t.Name, t.Version, t.Path, strconv.FormatBool(t.AppleApp),
+		strconv.FormatBool(t.Extension), t.Ecosystem, t.QueryName,
+		t.Part, t.Vendor, t.Product, t.DistroEcosystem, t.SourceName,
+		t.PackageVersion,
+	}, "|")
+}
+
+// loadCheckpoint reads the saved checkpoint if one exists and is not stale.
+func loadCheckpoint() *Checkpoint {
+	data, ok := checkpointCache().Get(checkpointKey, checkpointTTL)
+	if !ok {
+		return nil
+	}
+	var cp Checkpoint
+	if err := json.Unmarshal(data, &cp); err != nil {
+		return nil
+	}
+	if cp.Targets == nil {
+		cp.Targets = map[string]checkpointTarget{}
+	}
+	return &cp
+}
+
+// saveCheckpoint writes the checkpoint for the current scan state. It is
+// best-effort: a write that fails leaves the previous checkpoint in place.
+func saveCheckpoint(cp *Checkpoint) {
+	data, err := json.Marshal(cp)
+	if err != nil {
+		return
+	}
+	checkpointCache().Set(checkpointKey, data)
+}
+
+// clearCheckpoint removes any saved checkpoint.
+func clearCheckpoint() {
+	checkpointCache().Delete(checkpointKey)
+}
+
+// HasCheckpoint reports whether a usable checkpoint exists. The TUI uses it
+// to offer resuming an interrupted scan.
+func HasCheckpoint() bool {
+	_, ok := checkpointCache().Get(checkpointKey, checkpointTTL)
+	return ok
+}
+
+// pendingTargets filters out the targets the checkpoint already completed,
+// leaving only the ones a resumed run must scan again. With no checkpoint it
+// returns the targets unchanged.
+func pendingTargets(targets []Target, cp *Checkpoint) []Target {
+	if cp == nil || len(cp.Targets) == 0 {
+		return targets
+	}
+	pending := make([]Target, 0, len(targets))
+	for _, t := range targets {
+		if _, done := cp.Targets[targetKey(t)]; !done {
+			pending = append(pending, t)
+		}
+	}
+	return pending
+}
+
+// replayCheckpoint replays the targets the checkpoint completed: it emits the
+// same start/done events the interrupted run emitted for them and appends
+// their outcomes to the result, so the resumed run reports a complete
+// picture. It runs before the pools start, so the progress counters need no
+// locking. Checkpoint entries with no matching target — the inventory changed
+// since the interrupt — are simply not replayed.
+func replayCheckpoint(cp *Checkpoint, nvdTargets, osvTargets []Target, result *report.Result, emit func(Event), prog *scanProgress) {
+	matched := 0
+	for _, group := range [][]Target{nvdTargets, osvTargets} {
+		for _, t := range group {
+			if _, ok := cp.Targets[targetKey(t)]; ok {
+				matched++
+			}
+		}
+	}
+	emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: resuming from checkpoint — %d of %d targets already scanned", matched, prog.total)})
+	for _, group := range [][]Target{nvdTargets, osvTargets} {
+		for _, t := range group {
+			ct, ok := cp.Targets[targetKey(t)]
+			if !ok {
+				continue
+			}
+			prog.started++
+			prog.finished++
+			emit(Event{Kind: EvTargetStart, Current: prog.started, Total: prog.total, Name: t.Name})
+			if ct.Skipped {
+				result.Skipped = append(result.Skipped, t.Name)
+				emit(Event{Kind: EvTargetDone, Current: prog.started, Total: prog.total,
+					Name: t.Name, Version: t.Version, Extension: t.Extension, Skipped: true})
+			} else {
+				result.Findings = append(result.Findings, ct.Findings...)
+				emit(Event{Kind: EvTargetDone, Current: prog.started, Total: prog.total,
+					Name: t.Name, Version: t.Version, Extension: t.Extension,
+					Findings: ct.Findings, CPETitle: ct.CPETitle})
+			}
+		}
+	}
 }
 
 // EventKind discriminates the progress messages Execute emits.
@@ -232,9 +377,40 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		ExtensionsScanned: len(extTargets),
 	}
 
+	// Checkpointing: every completed target is recorded as it finishes, so an
+	// interrupted scan can be resumed with --resume. A run with a supplied
+	// inventory (the TUI sharing its startup pass, --load bundles) skips both
+	// the recording and the resume.
+	prog := &scanProgress{total: len(nvdTargets) + len(osvTargets)}
+	if opts.Inventory == nil {
+		prog.cp = &Checkpoint{OS: runtime.GOOS, Release: osVersion, Targets: map[string]checkpointTarget{}}
+		if opts.Resume {
+			if cp := loadCheckpoint(); cp != nil {
+				if cp.OS == runtime.GOOS && cp.Release == osVersion {
+					prog.cp = cp
+					replayCheckpoint(cp, nvdTargets, osvTargets, result, emit, prog)
+					nvdTargets = pendingTargets(nvdTargets, cp)
+					osvTargets = pendingTargets(osvTargets, cp)
+				} else {
+					emit(Event{Kind: EvNote, Text: fmt.Sprintf(
+						"note: checkpoint is for %s %s, this run is %s %s; rescanning from scratch",
+						cp.OS, cp.Release, runtime.GOOS, osVersion)})
+				}
+			} else {
+				emit(Event{Kind: EvNote, Text: "note: --resume found no usable checkpoint (none, or older than 24h); scanning from scratch"})
+			}
+		}
+	}
+
 	// The two passes hit different APIs with independent rate limiters, so
 	// they run concurrently.
-	runPasses(ctx, nvdTargets, osvTargets, client, opts, result, emit)
+	runPasses(ctx, nvdTargets, osvTargets, client, opts, result, emit, prog)
+
+	// A fully successful run has nothing left to resume; an interrupted or
+	// errored one keeps the checkpoint so --resume can pick it up.
+	if prog.cp != nil && ctx.Err() == nil {
+		clearCheckpoint()
+	}
 
 	// Exploit intelligence: KEV membership and EPSS scores ride along on
 	// the findings. Best-effort — a source that cannot be reached leaves
@@ -353,15 +529,36 @@ type scanProgress struct {
 	finished int        // targets that ran to an outcome
 	total    int        // targets across all pools
 	noted    bool       // the interrupted note has been emitted
+
+	cp         *Checkpoint // checkpoint being written into; nil disables checkpointing
+	cpDirty    int         // completions recorded since the last save
+	cpLastSave time.Time   // time of the last save
+}
+
+// recordCheckpoint stores a completed target in the checkpoint and saves it
+// when enough completions have piled up — or enough time has passed since the
+// last save — that writing after every target would dominate the scan. The
+// caller holds prog.mu.
+func (p *scanProgress) recordCheckpoint(t Target, ct checkpointTarget) {
+	if p.cp == nil {
+		return
+	}
+	p.cp.Targets[targetKey(t)] = ct
+	p.cpDirty++
+	now := time.Now()
+	if p.cpDirty >= 8 || now.Sub(p.cpLastSave) >= 2*time.Second {
+		p.cpLastSave = now
+		p.cpDirty = 0
+		saveCheckpoint(p.cp)
+	}
 }
 
 // runPasses runs the NVD and OSV target pools concurrently. The two passes
 // hit different APIs with independent rate limiters, so the OSV pass needs no
 // token bucket and simply waits on nothing while the NVD pass is rate-limited.
-// A shared progress value serializes the emit calls and result updates across
-// the two pools and keeps one combined progress counter across them.
-func runPasses(ctx context.Context, nvdTargets, osvTargets []Target, client *nvd.Client, opts Options, result *report.Result, emit func(Event)) {
-	prog := &scanProgress{total: len(nvdTargets) + len(osvTargets)}
+// The caller supplies the shared progress value so it can pre-count replayed
+// checkpoint entries and attach the checkpoint the pools write into.
+func runPasses(ctx context.Context, nvdTargets, osvTargets []Target, client *nvd.Client, opts Options, result *report.Result, emit func(Event), prog *scanProgress) {
 	var passes sync.WaitGroup
 	passes.Add(1)
 	go func() {
@@ -441,7 +638,8 @@ func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Cont
 				case err != nil:
 					// The target went unchecked: record it so the
 					// result — JSON, SARIF, or table — says which
-					// parts of the system were never scanned.
+					// parts of the system were never scanned. It is
+					// not checkpointed, so a resumed run retries it.
 					result.Errors = append(result.Errors, report.TargetError{
 						App:     t.Name,
 						Version: t.Version,
@@ -451,10 +649,12 @@ func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Cont
 						Name: t.Name, Version: t.Version, Err: err})
 				case outcome.skipped:
 					result.Skipped = append(result.Skipped, t.Name)
+					prog.recordCheckpoint(t, checkpointTarget{Skipped: true})
 					emit(Event{Kind: EvTargetDone, Current: current, Total: prog.total,
 						Name: t.Name, Version: t.Version, Extension: t.Extension, Skipped: true})
 				default:
 					result.Findings = append(result.Findings, outcome.findings...)
+					prog.recordCheckpoint(t, checkpointTarget{Findings: outcome.findings, CPETitle: outcome.cpeTitle})
 					emit(Event{Kind: EvTargetDone, Current: current, Total: prog.total,
 						Name: t.Name, Version: t.Version, Extension: t.Extension,
 						Findings: outcome.findings, CPETitle: outcome.cpeTitle})
@@ -477,6 +677,12 @@ func runPool(ctx context.Context, targets []Target, scanFn func(ctx context.Cont
 	wg.Wait()
 
 	prog.mu.Lock()
+	// Flush whatever completions piled up since the last throttled save, so
+	// an interrupt right after the pool drains still resumes from here.
+	if prog.cp != nil && prog.cpDirty > 0 {
+		saveCheckpoint(prog.cp)
+		prog.cpDirty = 0
+	}
 	interrupted := ctx.Err() != nil && prog.finished < prog.total && !prog.noted
 	if interrupted {
 		prog.noted = true

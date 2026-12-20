@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abecher22/cvescan/internal/cache"
 	"github.com/abecher22/cvescan/internal/extensions"
 	"github.com/abecher22/cvescan/internal/intel"
 	"github.com/abecher22/cvescan/internal/inventory"
@@ -646,5 +647,170 @@ func TestExecuteRoutesDistroPackagesToOSV(t *testing.T) {
 	}
 	if f.AppVersion != "8.5.0-2ubuntu10.4" {
 		t.Errorf("finding AppVersion = %q, want the packaged version", f.AppVersion)
+	}
+}
+
+func TestTargetKeyDistinguishesQueryFields(t *testing.T) {
+	base := Target{Name: "curl", Version: "8.7.1"}
+	baseKey := targetKey(base)
+	// Every field that decides the queries a target runs must change the
+	// key, so a resumed run never replays an outcome built from different
+	// queries.
+	variants := []Target{
+		{Name: "curl", Version: "8.7.2"},
+		{Name: "curl", Version: "8.7.1", Path: "/usr/bin/curl"},
+		{Name: "curl", Version: "8.7.1", AppleApp: true},
+		{Name: "curl", Version: "8.7.1", Extension: true},
+		{Name: "curl", Version: "8.7.1", Ecosystem: "PyPI"},
+		{Name: "curl", Version: "8.7.1", QueryName: "curl-extra"},
+		{Name: "curl", Version: "8.7.1", Part: "a"},
+		{Name: "curl", Version: "8.7.1", Vendor: "v"},
+		{Name: "curl", Version: "8.7.1", Product: "p"},
+		{Name: "curl", Version: "8.7.1", DistroEcosystem: "Ubuntu:24.04"},
+		{Name: "curl", Version: "8.7.1", SourceName: "curl-src"},
+		{Name: "curl", Version: "8.7.1", PackageVersion: "8.7.1-1ubuntu2"},
+	}
+	for _, v := range variants {
+		if targetKey(v) == baseKey {
+			t.Errorf("targetKey did not distinguish %+v", v)
+		}
+	}
+	// The same target always keys the same.
+	if targetKey(base) != baseKey {
+		t.Fatal("targetKey is not stable")
+	}
+}
+
+func TestPendingTargetsFiltersCheckpointed(t *testing.T) {
+	done := Target{Name: "curl", Version: "8.7.1"}
+	pending := Target{Name: "wget", Version: "1.21"}
+	cp := &Checkpoint{Targets: map[string]checkpointTarget{targetKey(done): {Skipped: true}}}
+
+	got := pendingTargets([]Target{done, pending}, cp)
+	if len(got) != 1 || got[0].Name != "wget" {
+		t.Fatalf("pendingTargets = %+v, want only the pending target", got)
+	}
+	// No checkpoint: everything is pending.
+	if all := pendingTargets([]Target{done, pending}, nil); len(all) != 2 {
+		t.Fatalf("pendingTargets with no checkpoint = %+v, want all", all)
+	}
+}
+
+func TestReplayCheckpointRestoresOutcomes(t *testing.T) {
+	hit := Target{Name: "openssl", Version: "3.0.0"}
+	skipped := Target{Name: "Safari", Version: "26.1"}
+	other := Target{Name: "wget", Version: "1.21"} // never checkpointed
+	cp := &Checkpoint{Targets: map[string]checkpointTarget{
+		targetKey(hit):     {Findings: []report.Finding{{App: "openssl", CVEID: "CVE-2022-1234"}}},
+		targetKey(skipped): {Skipped: true},
+	}}
+
+	prog := &scanProgress{total: 3}
+	result := &report.Result{}
+	var starts, dones int
+	replayCheckpoint(cp, []Target{hit, skipped, other}, nil, result, func(e Event) {
+		switch e.Kind {
+		case EvTargetStart:
+			starts++
+		case EvTargetDone:
+			dones++
+		}
+	}, prog)
+
+	if prog.started != 2 || prog.finished != 2 {
+		t.Fatalf("progress = %d started / %d finished, want 2 of each", prog.started, prog.finished)
+	}
+	if len(result.Findings) != 1 || result.Findings[0].CVEID != "CVE-2022-1234" {
+		t.Fatalf("findings = %+v, want the replayed hit", result.Findings)
+	}
+	if len(result.Skipped) != 1 || result.Skipped[0] != "Safari" {
+		t.Fatalf("skipped = %+v, want the replayed skip", result.Skipped)
+	}
+	// The replayed targets report through the same events a live scan
+	// would emit for them.
+	if starts != 2 || dones != 2 {
+		t.Fatalf("events: %d starts, %d dones — want 2 of each", starts, dones)
+	}
+}
+
+func TestCheckpointSaveLoadClear(t *testing.T) {
+	old := checkpointCache
+	checkpointCache = sync.OnceValue(func() *cache.Cache { return cache.NewAt(t.TempDir()) })
+	t.Cleanup(func() { checkpointCache = old })
+
+	if HasCheckpoint() {
+		t.Fatal("a fresh cache must not report a checkpoint")
+	}
+
+	cp := &Checkpoint{
+		OS:      "darwin",
+		Release: "26.1",
+		Targets: map[string]checkpointTarget{
+			targetKey(Target{Name: "curl", Version: "8.7.1"}): {Skipped: true},
+		},
+	}
+	saveCheckpoint(cp)
+	if !HasCheckpoint() {
+		t.Fatal("a saved checkpoint must be reported")
+	}
+
+	got := loadCheckpoint()
+	if got == nil {
+		t.Fatal("loadCheckpoint returned nil after a save")
+	}
+	if got.OS != "darwin" || got.Release != "26.1" || len(got.Targets) != 1 {
+		t.Fatalf("round-tripped checkpoint = %+v", got)
+	}
+
+	clearCheckpoint()
+	if HasCheckpoint() {
+		t.Fatal("a cleared checkpoint must not be reported")
+	}
+	if loadCheckpoint() != nil {
+		t.Fatal("loadCheckpoint returned a checkpoint after a clear")
+	}
+}
+
+func TestRunTargetPoolCheckpointsCompletedTargets(t *testing.T) {
+	old := checkpointCache
+	checkpointCache = sync.OnceValue(func() *cache.Cache { return cache.NewAt(t.TempDir()) })
+	t.Cleanup(func() { checkpointCache = old })
+
+	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
+		switch tg.Name {
+		case "skip":
+			return outcome{skipped: true}, nil
+		case "bad":
+			return outcome{}, fmt.Errorf("NVD request failed")
+		}
+		return outcome{findings: []report.Finding{{App: tg.Name, CVEID: "CVE-1"}}}, nil
+	})
+
+	prog := &scanProgress{total: 3, cp: &Checkpoint{
+		OS: "darwin", Release: "26.1", Targets: map[string]checkpointTarget{},
+	}}
+	runTargetPool(context.Background(), []Target{
+		{Name: "good", Version: "1.0"},
+		{Name: "skip", Version: "1.0"},
+		{Name: "bad", Version: "1.0"},
+	}, nil, Options{}, prog, &report.Result{}, func(Event) {})
+
+	got := loadCheckpoint()
+	if got == nil {
+		t.Fatal("no checkpoint saved after the pool ran")
+	}
+	// The skipped and completed targets are checkpointed; the errored one
+	// is not, so a resumed run retries it.
+	if len(got.Targets) != 2 {
+		t.Fatalf("checkpoint targets = %d, want 2", len(got.Targets))
+	}
+	if ct, ok := got.Targets[targetKey(Target{Name: "skip", Version: "1.0"})]; !ok || !ct.Skipped {
+		t.Fatalf("skipped target not checkpointed: %+v", ct)
+	}
+	if ct, ok := got.Targets[targetKey(Target{Name: "good", Version: "1.0"})]; !ok || len(ct.Findings) != 1 {
+		t.Fatalf("completed target not checkpointed with its findings: %+v", ct)
+	}
+	if _, ok := got.Targets[targetKey(Target{Name: "bad", Version: "1.0"})]; ok {
+		t.Fatal("errored target must not be checkpointed")
 	}
 }

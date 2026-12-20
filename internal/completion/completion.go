@@ -45,6 +45,7 @@ var Flags = []Flag{
 	{Name: "api-key", Desc: "NVD API key", Value: true},
 	{Name: "timeout", Desc: "timeout for a single NVD request", Value: true},
 	{Name: "workers", Desc: "parallel scan workers", Value: true},
+	{Name: "resume", Desc: "resume an interrupted scan from its checkpoint"},
 	{Name: "config", Desc: "path to a YAML config file", Files: true},
 	{Name: "verbose", Desc: "show extra detail"},
 	{Name: "version", Desc: "print the cvescan version and exit"},

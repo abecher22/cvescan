@@ -6,6 +6,7 @@ package tui
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -118,10 +119,12 @@ type tuiModel struct {
 	height int
 
 	// scan state
-	scanCurrent int
-	scanTotal   int
-	scanName    string
-	scanDone    bool
+	scanCurrent  int
+	scanTotal    int
+	scanName     string
+	scanDone     bool
+	scanStart    time.Time // when the live scan began; the ETA base
+	resumePrompt bool      // waiting for y/N to resume an interrupted scan
 
 	scanOpts   scan.Options       // options for (re)starting the live scan
 	baseCtx    context.Context    // parent of scan contexts; nil → Background
@@ -277,3 +280,7 @@ var scanRunner = func(ctx context.Context, opts scan.Options, emit func(scan.Eve
 	_, err := scan.Execute(ctx, opts, emit)
 	return err
 }
+
+// hasCheckpoint reports whether a resumable checkpoint of an interrupted
+// scan exists. It is a var so tests can stub it.
+var hasCheckpoint = scan.HasCheckpoint

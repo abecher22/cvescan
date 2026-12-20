@@ -150,6 +150,13 @@ func (c *Cache) Get(key string, ttl time.Duration) ([]byte, bool) {
 	return data, true
 }
 
+// Delete removes the entry stored under key, reporting whether it existed.
+// A missing or unreadable file reports false, so callers never need to
+// distinguish "was not there" from "could not be removed".
+func (c *Cache) Delete(key string) bool {
+	return os.Remove(c.path(key)) == nil
+}
+
 // cacheSeq makes cache temp filenames unique, so concurrent writers that
 // store the same key never write the same temp file.
 var cacheSeq atomic.Uint64
