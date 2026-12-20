@@ -110,8 +110,10 @@ jobs:
         # The inventory enumeration runs against the container's real
         # package database: rpm on Fedora, pacman on Arch. No scan, no
         # network: the SBOM export and the version are all it takes.
+        # VCS stamping is off: the container runs as a different user
+        # than the checkout, and git refuses the dubious repository.
         run: |
-          go build -o bin/cvescan ./cmd/cvescan
+          go build -buildvcs=false -o bin/cvescan ./cmd/cvescan
           ./bin/cvescan --version
           ./bin/cvescan --sbom spdx > /dev/null
           ./bin/cvescan --sbom cyclonedx > /dev/null
