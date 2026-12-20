@@ -233,20 +233,9 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleFilterKey(msg)
 	}
 
-	// The resume confirmation owns every key until it is answered: y
-	// resumes, q quits, anything else cancels.
+	// The resume confirmation owns every key until it is answered.
 	if m.resumePrompt {
-		m.resumePrompt = false
-		switch msg.String() {
-		case "y", "Y":
-			m.scanOpts.Resume = true
-			return m.rescan()
-		case "q", "ctrl+c":
-			return m, tea.Quit
-		default:
-			m.note = "resume cancelled"
-		}
-		return m, nil
+		return m.answerResumePrompt(msg)
 	}
 
 	switch msg.String() {
@@ -312,6 +301,23 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "?":
 		m.helpFrom = tuiScan
 		m.mode = tuiHelp
+	}
+	return m, nil
+}
+
+// answerResumePrompt is the resume confirmation, which owns every key until
+// it is answered: y resumes the interrupted scan from its checkpoint, q
+// quits, and anything else cancels.
+func (m tuiModel) answerResumePrompt(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	m.resumePrompt = false
+	switch msg.String() {
+	case "y", "Y":
+		m.scanOpts.Resume = true
+		return m.rescan()
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	default:
+		m.note = "resume cancelled"
 	}
 	return m, nil
 }

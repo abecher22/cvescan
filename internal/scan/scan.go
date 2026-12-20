@@ -252,6 +252,37 @@ func replayCheckpoint(cp *Checkpoint, nvdTargets, osvTargets []Target, result *r
 	}
 }
 
+// prepareCheckpoint wires the checkpoint into a scan: it creates the
+// progress value, attaches a fresh checkpoint when the run may record one,
+// and — with --resume — replays a usable checkpoint and narrows the targets
+// to the ones that never finished. It returns the progress value and the
+// targets the pools must scan. A run with a supplied inventory (the TUI
+// sharing its startup pass, --load bundles) records and resumes nothing.
+func prepareCheckpoint(opts Options, osVersion string, nvdTargets, osvTargets []Target, result *report.Result, emit func(Event)) (*scanProgress, []Target, []Target) {
+	prog := &scanProgress{total: len(nvdTargets) + len(osvTargets)}
+	if opts.Inventory != nil {
+		return prog, nvdTargets, osvTargets
+	}
+	prog.cp = &Checkpoint{OS: runtime.GOOS, Release: osVersion, Targets: map[string]checkpointTarget{}}
+	if !opts.Resume {
+		return prog, nvdTargets, osvTargets
+	}
+	cp := loadCheckpoint()
+	if cp == nil {
+		emit(Event{Kind: EvNote, Text: "note: --resume found no usable checkpoint (none, or older than 24h); scanning from scratch"})
+		return prog, nvdTargets, osvTargets
+	}
+	if cp.OS != runtime.GOOS || cp.Release != osVersion {
+		emit(Event{Kind: EvNote, Text: fmt.Sprintf(
+			"note: checkpoint is for %s %s, this run is %s %s; rescanning from scratch",
+			cp.OS, cp.Release, runtime.GOOS, osVersion)})
+		return prog, nvdTargets, osvTargets
+	}
+	prog.cp = cp
+	replayCheckpoint(cp, nvdTargets, osvTargets, result, emit, prog)
+	return prog, pendingTargets(nvdTargets, cp), pendingTargets(osvTargets, cp)
+}
+
 // EventKind discriminates the progress messages Execute emits.
 type EventKind int
 
@@ -377,30 +408,7 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		ExtensionsScanned: len(extTargets),
 	}
 
-	// Checkpointing: every completed target is recorded as it finishes, so an
-	// interrupted scan can be resumed with --resume. A run with a supplied
-	// inventory (the TUI sharing its startup pass, --load bundles) skips both
-	// the recording and the resume.
-	prog := &scanProgress{total: len(nvdTargets) + len(osvTargets)}
-	if opts.Inventory == nil {
-		prog.cp = &Checkpoint{OS: runtime.GOOS, Release: osVersion, Targets: map[string]checkpointTarget{}}
-		if opts.Resume {
-			if cp := loadCheckpoint(); cp != nil {
-				if cp.OS == runtime.GOOS && cp.Release == osVersion {
-					prog.cp = cp
-					replayCheckpoint(cp, nvdTargets, osvTargets, result, emit, prog)
-					nvdTargets = pendingTargets(nvdTargets, cp)
-					osvTargets = pendingTargets(osvTargets, cp)
-				} else {
-					emit(Event{Kind: EvNote, Text: fmt.Sprintf(
-						"note: checkpoint is for %s %s, this run is %s %s; rescanning from scratch",
-						cp.OS, cp.Release, runtime.GOOS, osVersion)})
-				}
-			} else {
-				emit(Event{Kind: EvNote, Text: "note: --resume found no usable checkpoint (none, or older than 24h); scanning from scratch"})
-			}
-		}
-	}
+	prog, nvdTargets, osvTargets := prepareCheckpoint(opts, osVersion, nvdTargets, osvTargets, result, emit)
 
 	// The two passes hit different APIs with independent rate limiters, so
 	// they run concurrently.
