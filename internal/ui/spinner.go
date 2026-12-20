@@ -5,6 +5,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/mattn/go-isatty"
 )
 
 // spinner renders a progress animation on stderr while a long phase runs.
@@ -24,18 +26,20 @@ type Spinner struct {
 // spinnerFrames are braille characters cycled for the animation.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
-// stderrIsTerminal reports whether stderr is attached to a terminal, in
-// which case escape-code animation is safe to emit.
+// StderrIsTerminal reports whether stderr is attached to a terminal, in
+// which case escape-code animation is safe to emit. It asks the OS rather
+// than testing the character-device bit: /dev/null is a character device
+// too, and a run redirected there is not a terminal.
 func StderrIsTerminal() bool {
-	fi, err := os.Stderr.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	return isatty.IsTerminal(os.Stderr.Fd())
 }
 
-// stdoutIsTerminal reports whether stdout is attached to a terminal, which
-// decides whether the interactive TUI opens by default.
+// StdoutIsTerminal reports whether stdout is attached to a terminal, which
+// decides whether the interactive TUI opens by default. It asks the OS for
+// the same reason StderrIsTerminal does: a run redirected to /dev/null is
+// not a terminal, and opening the TUI there would fail.
 func StdoutIsTerminal() bool {
-	fi, err := os.Stdout.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	return isatty.IsTerminal(os.Stdout.Fd())
 }
 
 // newSpinner returns a spinner that renders only if enabled and stderr is a
