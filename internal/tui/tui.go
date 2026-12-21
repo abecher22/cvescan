@@ -11,13 +11,14 @@ package tui
 //
 // Keys follow k9s conventions: j/k to move, g/G to the ends, / to filter,
 // enter or d for details, a for AI remediation tips, x to acknowledge a
-// CVE, y to yank, s for the software screen, R to rescan, r to resume an
-// interrupted scan, ? for help, q to quit.
+// CVE, y to yank, s for the software screen, F for upgrade commands (--fix),
+// R to rescan, r to resume an interrupted scan, ? for help, q to quit.
 //
 // The package is split by concern: model.go holds the state and the shared
 // list window, update.go the message and key handling, view.go the screen
 // chrome and table vocabulary, table.go the findings list, software.go the
-// installed-software list, and detail.go the CVE detail pane.
+// installed-software list, fix.go the upgrade commands screen, and detail.go
+// the CVE detail pane.
 
 import (
 	"context"

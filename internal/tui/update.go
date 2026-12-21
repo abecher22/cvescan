@@ -237,6 +237,8 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleDetailKey(msg)
 	case tuiSoftware:
 		return m.handleSoftwareKey(msg)
+	case tuiFix:
+		return m.handleFixKey(msg)
 	}
 
 	if m.filtering {
@@ -248,6 +250,10 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.answerResumePrompt(msg)
 	}
 
+	return m.handleListKey(msg)
+}
+
+func (m tuiModel) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
@@ -281,6 +287,8 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "s":
 		return m.enterSoftware()
+	case "F":
+		return m.enterFix()
 	case "R":
 		return m.rescan()
 	case "r":
@@ -864,7 +872,7 @@ func (m tuiModel) yankSelected() (tea.Model, tea.Cmd) {
 	f := m.rows[m.nav.cursor]
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err == nil {
-		err = copyToClipboard(data)
+		err = clipboardCopy(data)
 	}
 	if err != nil {
 		m.note = fmt.Sprintf("yank failed: %v", err)

@@ -417,7 +417,9 @@ gem, cargo, and `go install`. App bundles, the built-in OS target, and
 browser extensions have no manager to upgrade through and are counted, not
 listed. Acknowledged findings are decided and left out. `--fix` is headless
 like the other outputs, works with `--load`, and never executes anything —
-verify each command before running it.
+verify each command before running it. In the TUI, press **`F`** to view the
+same upgrade commands interactively (with `y` / `Y` to copy one or all of
+them to the clipboard).
 
 ## SARIF output
 
@@ -790,13 +792,14 @@ Keys (k9s conventions):
 | `/` | filter (CVE, app, version, severity, affected range) |
 | `S` / `o` / `a` / `v` / `c` / `f` | sort by severity / score / app / version / CVE / affected range |
 | `s` | installed software screen |
+| `F` | upgrade commands screen (`--fix` results; `y` yanks one, `Y` yanks all, `enter` filters findings to that package) |
 | `R` | rescan from scratch (cancels a scan in progress) |
 | `r` | resume an interrupted scan from its checkpoint |
 | `enter` / `d` | open CVE details |
 | `x` | acknowledge the selected CVE (prompt for an optional reason); `x` again removes it |
 | `y` | yank the selected CVE as JSON (system clipboard) |
 | `?` | help |
-| `esc` | clear the filter; go back from details/help/software |
+| `esc` | clear the filter; go back from details/help/software/fix |
 | `q`, `ctrl-c` | quit |
 
 On the CVE list, `S` / `o` / `a` / `v` / `c` / `f` sort by severity / score /

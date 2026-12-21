@@ -35,6 +35,7 @@ func (m *tuiModel) rebuildRows() {
 	}
 	m.rows = kept
 	m.nav.clamp(len(m.rows))
+	m.rebuildFix()
 }
 
 // filterFindings keeps the findings matching the query (case-insensitive

@@ -97,3 +97,23 @@ func TestWriteFixNoCommands(t *testing.T) {
 		t.Errorf("output missing the coverage note:\n%s", out)
 	}
 }
+
+func TestBuildFixTracksWorstSeverityAndCVEs(t *testing.T) {
+	plan := BuildFix([]report.Finding{
+		{App: "openssl@3", Source: "homebrew", CVEID: "CVE-1", Severity: "MEDIUM"},
+		{App: "openssl@3", Source: "homebrew", CVEID: "CVE-2", Severity: "CRITICAL"},
+		{App: "openssl@3", Source: "homebrew", CVEID: "CVE-1", Severity: "LOW"},
+		{App: "requests", Source: "pip", CVEID: "CVE-3", Severity: "HIGH", Acknowledged: true},
+		{App: "Safari", CVEID: "CVE-4", Severity: "LOW"},
+	})
+	if plan.Total != 5 || plan.Covered != 3 || plan.Uncovered != 1 || plan.Acked != 1 {
+		t.Fatalf("counts = %+v", plan)
+	}
+	if len(plan.Items) != 1 {
+		t.Fatalf("items = %+v, want 1", plan.Items)
+	}
+	it := plan.Items[0]
+	if it.Command != "brew upgrade openssl@3" || it.Severity != "CRITICAL" || len(it.CVEs) != 2 {
+		t.Fatalf("item = %+v", it)
+	}
+}

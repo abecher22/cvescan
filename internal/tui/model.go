@@ -62,6 +62,9 @@ var (
 // can stub it; the platform implementation lives in host_*.go.
 var openURL = openSystemURL
 
+// clipboardCopy writes data to the system clipboard. Tests may stub it.
+var clipboardCopy = copyToClipboard
+
 // aiClient is the remediation AI client (xAI, ChatGPT, Gemini, Claude,
 // Antigravity, or OpenCode).
 // Tests may replace it.
@@ -111,6 +114,7 @@ const (
 	tuiDetail                  // full-screen CVE detail
 	tuiHelp                    // keybinding help
 	tuiSoftware                // the installed-software list
+	tuiFix                     // the upgrade commands (--fix) screen
 	tuiIntro                   // the animated intro banner
 )
 
@@ -180,6 +184,10 @@ type tuiModel struct {
 
 	swRows []inventory.Item // software matching the toggle and filter
 	swNav  listWindow       // cursor and scroll over swRows
+
+	// upgrade commands (--fix) screen
+	fixPlan remediate.FixPlan
+	fixNav  listWindow
 
 	helpFrom   tuiMode // the screen help was opened from
 	introFrame int     // frames elapsed in the intro banner

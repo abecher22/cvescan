@@ -34,6 +34,8 @@ func (m tuiModel) View() string {
 		body = m.renderHelp()
 	case tuiSoftware:
 		body = m.renderSoftware()
+	case tuiFix:
+		body = m.renderFix()
 	default:
 		body = m.renderTable()
 	}
@@ -342,13 +344,18 @@ func (m tuiModel) renderFooter() string {
 			{"j/k", "move"}, {"n/v/d/t", "sort"}, {"e", "extensions"},
 			{"R", "rescan"}, {"/", "filter"}, {"esc", "back"}, {"q", "quit"},
 		}
+	case m.mode == tuiFix:
+		keys = [][2]string{
+			{"j/k", "move"}, {"enter", "filter"}, {"y", "yank cmd"},
+			{"Y", "yank all"}, {"F/esc", "back"}, {"?", "help"}, {"q", "quit"},
+		}
 	case m.filtering:
 		keys = [][2]string{{"enter", "apply"}, {"esc", "clear"}}
 	default:
 		keys = [][2]string{
 			{"j/k", "move"}, {"g/G", "top/bottom"}, {"/", "filter"},
 			{"S/o/a/v/c/f", "sort"},
-			{"s", "software"}, {"R", "rescan"}, {"r", "resume"},
+			{"s", "software"}, {"F", "fix"}, {"R", "rescan"}, {"r", "resume"},
 			{"x", "ack"}, {"enter", "details"},
 			{"y", "yank"}, {"?", "help"}, {"q", "quit"},
 		}
@@ -385,6 +392,7 @@ func (m tuiModel) renderHelp() string {
 		{"f", "sort by affected range"},
 		{"(same key again)", "reverse the direction"},
 		{"s", "installed software"},
+		{"F", "upgrade commands (--fix)"},
 		{"R", "rescan from scratch"},
 		{"r", "resume interrupted scan"},
 		{"enter / d", "CVE details"},
@@ -407,6 +415,14 @@ func (m tuiModel) renderHelp() string {
 		{"R", "rescan the software list"},
 		{"/", "filter"},
 		{"s / esc", "back to findings"},
+		{"q", "quit"},
+	})...)
+	lines = append(lines, section("upgrade commands", [][2]string{
+		{"j/↓  k/↑", "move"},
+		{"g / G", "top / bottom"},
+		{"enter", "filter findings to package"},
+		{"y / Y", "yank command / yank all"},
+		{"F / esc", "back to findings"},
 		{"q", "quit"},
 	})...)
 	lines = append(lines, section("CVE details", [][2]string{

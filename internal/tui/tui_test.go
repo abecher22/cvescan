@@ -1496,3 +1496,119 @@ func TestAckNoteText(t *testing.T) {
 		t.Fatalf("ackNoteText = %q, want the bare stamp", got)
 	}
 }
+
+func TestFixScreenRenderNavigateAndYank(t *testing.T) {
+	findings := []report.Finding{
+		{App: "openssl@3", AppVersion: "3.5.1", Source: "homebrew", CVEID: "CVE-2026-0001", Severity: "CRITICAL", Score: 9.8},
+		{App: "openssl@3", AppVersion: "3.5.1", Source: "homebrew", CVEID: "CVE-2026-0002", Severity: "HIGH", Score: 7.5},
+		{App: "requests", AppVersion: "2.28.0", Source: "pip", CVEID: "CVE-2026-0003", Severity: "MEDIUM", Score: 5.0},
+		{App: "Safari", AppVersion: "18.0", CVEID: "CVE-2026-0004", Severity: "LOW", Score: 3.0},
+		{App: "curl", AppVersion: "8.0", Source: "homebrew", CVEID: "CVE-2026-0005", Severity: "HIGH", Score: 7.0, Acknowledged: true},
+	}
+
+	var copied []string
+	oldCopy := clipboardCopy
+	clipboardCopy = func(data []byte) error {
+		copied = append(copied, string(data))
+		return nil
+	}
+	t.Cleanup(func() { clipboardCopy = oldCopy })
+
+	m := newTUIModel(&report.Result{Findings: findings})
+	m.width, m.height = 120, 40
+
+	// Pressing F opens the fix screen with deduplicated commands and summary.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("F")})
+	m = updated.(tuiModel)
+	if m.mode != tuiFix {
+		t.Fatalf("mode = %v, want tuiFix", m.mode)
+	}
+	view := m.View()
+	for _, want := range []string{
+		"brew upgrade openssl@3",
+		"pip install --upgrade requests",
+		"3 of 4 active findings have a command",
+		"1 acknowledged finding was left out",
+		"Verify each command before running it.",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("fix view missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "brew upgrade curl") {
+		t.Fatalf("acknowledged finding should not appear in fix view:\n%s", view)
+	}
+
+	// Move down to the second command and yank it.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	m = updated.(tuiModel)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	m = updated.(tuiModel)
+	if len(copied) != 1 || copied[0] != "pip install --upgrade requests" {
+		t.Fatalf("yank single = %q, want pip command", copied)
+	}
+
+	// Y yanks all commands, one per line.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Y")})
+	m = updated.(tuiModel)
+	wantAll := "brew upgrade openssl@3\npip install --upgrade requests"
+	if len(copied) != 2 || copied[1] != wantAll {
+		t.Fatalf("yank all = %q, want %q", copied, wantAll)
+	}
+
+	// Enter filters the findings list to the selected command's app.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(tuiModel)
+	if m.mode != tuiScan || m.filterText != "requests" || len(m.rows) != 1 {
+		t.Fatalf("after enter: mode=%v filter=%q rows=%d", m.mode, m.filterText, len(m.rows))
+	}
+
+	// F opens fix again, ? opens help from fix and returns to fix, esc goes back.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("F")})
+	m = updated.(tuiModel)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	m = updated.(tuiModel)
+	if m.mode != tuiHelp || m.helpFrom != tuiFix {
+		t.Fatalf("help from fix: mode=%v helpFrom=%v", m.mode, m.helpFrom)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(tuiModel)
+	if m.mode != tuiFix {
+		t.Fatalf("esc from help: mode=%v, want tuiFix", m.mode)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(tuiModel)
+	if m.mode != tuiScan {
+		t.Fatalf("esc from fix: mode=%v, want tuiScan", m.mode)
+	}
+}
+
+func TestFixScreenEmptyStates(t *testing.T) {
+	// No findings yet while scanning.
+	m := newTUIModel(nil)
+	m.width, m.height = 100, 30
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("F")})
+	m = updated.(tuiModel)
+	if !strings.Contains(m.View(), "scanning for findings") {
+		t.Fatalf("scanning view:\n%s", m.View())
+	}
+
+	// Finished scan with no findings.
+	m.scanDone = true
+	if !strings.Contains(m.View(), "nothing to upgrade") {
+		t.Fatalf("empty findings view:\n%s", m.View())
+	}
+
+	// Only unmanaged findings.
+	m = newTUIModel(&report.Result{Findings: []report.Finding{
+		{App: "Safari", CVEID: "CVE-1", Severity: "HIGH", Score: 7.5},
+	}})
+	m.width, m.height = 100, 30
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("F")})
+	m = updated.(tuiModel)
+	view := m.View()
+	if !strings.Contains(view, "no package-manager upgrade commands apply") ||
+		!strings.Contains(view, "0 of 1 active finding") {
+		t.Fatalf("unmanaged-only fix view:\n%s", view)
+	}
+}
