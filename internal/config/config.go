@@ -44,7 +44,8 @@ type Config struct {
 // AI is the ai section of the config file.
 type AI struct {
 	// Provider selects the remediation AI backend (auto, xai, chatgpt,
-	// gemini, claude, opencode) — the same values CVESCAN_AI_PROVIDER takes.
+	// gemini, claude, antigravity, opencode) — the same values
+	// CVESCAN_AI_PROVIDER takes.
 	Provider string `yaml:"provider"`
 	// Model overrides the model the selected provider uses — the same value
 	// CVESCAN_AI_MODEL and the provider-specific model variables take.

@@ -30,7 +30,7 @@ func (p *opencodeProvider) Available() bool {
 }
 
 func (p *opencodeProvider) UnavailableHint() string {
-	return "install the OpenCode CLI (`opencode`) on PATH, or set CVESCAN_AI_PROVIDER=xai|chatgpt|gemini|claude"
+	return "install the OpenCode CLI (`opencode`) on PATH, or set CVESCAN_AI_PROVIDER=xai|chatgpt|gemini|claude|antigravity"
 }
 
 func (p *opencodeProvider) resolve() string {

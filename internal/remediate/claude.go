@@ -27,7 +27,7 @@ func (p *claudeProvider) Available() bool {
 }
 
 func (p *claudeProvider) UnavailableHint() string {
-	return "install the Claude Code CLI (`claude`) on PATH, or set CVESCAN_AI_PROVIDER=xai|chatgpt|gemini|opencode"
+	return "install the Claude Code CLI (`claude`) on PATH, or set CVESCAN_AI_PROVIDER=xai|chatgpt|gemini|antigravity|opencode"
 }
 
 func (p *claudeProvider) resolve() string {

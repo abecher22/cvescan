@@ -62,7 +62,8 @@ var (
 // can stub it; the platform implementation lives in host_*.go.
 var openURL = openSystemURL
 
-// aiClient is the remediation AI client (xAI, Claude, or OpenCode).
+// aiClient is the remediation AI client (xAI, ChatGPT, Gemini, Claude,
+// Antigravity, or OpenCode).
 // Tests may replace it.
 var aiClient = remediate.NewClient()
 

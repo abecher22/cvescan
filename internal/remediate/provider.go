@@ -72,7 +72,7 @@ func NewClient() *Client {
 }
 
 // NewClientFor builds a client for an explicit provider name
-// (auto|xai|chatgpt|openai|gemini|claude|opencode).
+// (auto|xai|chatgpt|openai|gemini|claude|antigravity|agy|opencode).
 func NewClientFor(name string, cache *Cache) *Client {
 	if cache == nil {
 		cache = NewCache()
@@ -103,6 +103,8 @@ func selectProvider(name string) Provider {
 		return newGeminiProviderFromEnv()
 	case "claude":
 		return newClaudeProviderFromEnv()
+	case "antigravity", "agy":
+		return newAntigravityProviderFromEnv()
 	case "opencode":
 		return newOpencodeProviderFromEnv()
 	default:
@@ -117,6 +119,7 @@ func autoProvider() Provider {
 		newOpenAIProviderFromEnv(),
 		newGeminiProviderFromEnv(),
 		newClaudeProviderFromEnv(),
+		newAntigravityProviderFromEnv(),
 		newOpencodeProviderFromEnv(),
 	} {
 		if p.Available() {
@@ -136,7 +139,7 @@ func (p *missingProvider) Name() string {
 }
 func (p *missingProvider) Available() bool { return false }
 func (p *missingProvider) UnavailableHint() string {
-	return "set CVESCAN_AI_PROVIDER to xai, chatgpt, gemini, claude, or opencode (and configure that provider)"
+	return "set CVESCAN_AI_PROVIDER to xai, chatgpt, gemini, claude, antigravity, or opencode (and configure that provider)"
 }
 func (p *missingProvider) Suggest(context.Context, report.Finding) ([]string, error) {
 	return nil, fmt.Errorf("%w: unknown or unavailable provider %q", ErrUnavailable, p.want)

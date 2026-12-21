@@ -268,7 +268,7 @@ workers: 16
 
 # Remediation AI defaults (see AI recommendations).
 ai:
-  provider: xai        # auto, xai, chatgpt, gemini, claude, opencode
+  provider: xai        # auto, xai, chatgpt, gemini, claude, antigravity, opencode
   model: grok-4.7      # model override for the selected provider
 ```
 
@@ -525,19 +525,20 @@ Mac-specific suggestions. Choose a provider with `CVESCAN_AI_PROVIDER`:
 
 | Value | Backend | Requirements |
 | --- | --- | --- |
-| `auto` (default) | First available: xAI → ChatGPT → Gemini → Claude → OpenCode | see rows below |
+| `auto` (default) | First available: xAI → ChatGPT → Gemini → Claude → Antigravity → OpenCode | see rows below |
 | `xai` / `spacexsi` | [SpaceXSI / xAI](https://docs.x.ai) Chat Completions | `XAI_API_KEY` |
 | `chatgpt` / `openai` | [OpenAI](https://platform.openai.com/docs) Chat Completions | `OPENAI_API_KEY` |
 | `gemini` / `google` | [Gemini](https://ai.google.dev/gemini-api/docs) `generateContent` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) |
 | `claude` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI | `claude` on `PATH` |
+| `antigravity` / `agy` | [Google Antigravity](https://antigravity.google) CLI | `agy` on `PATH` |
 | `opencode` | [OpenCode](https://opencode.ai) CLI | `opencode` on `PATH` |
 
 Optional model overrides: `XAI_MODEL` (default `grok-4.7`), `OPENAI_MODEL`
 (default `gpt-4o-mini`), `GEMINI_MODEL` (default `gemini-2.0-flash`),
-`CLAUDE_MODEL`, `OPENCODE_MODEL`, or the shared `CVESCAN_AI_MODEL` for
-whichever provider is selected. The same two settings can live in the
-[config file](#config-file) as `ai.provider` and `ai.model`, so you can pin
-both without exporting anything.
+`CLAUDE_MODEL`, `ANTIGRAVITY_MODEL` (or `AGY_MODEL`), `OPENCODE_MODEL`, or the
+shared `CVESCAN_AI_MODEL` for whichever provider is selected. The same two
+settings can live in the [config file](#config-file) as `ai.provider` and
+`ai.model`, so you can pin both without exporting anything.
 
 ```sh
 # xAI (HTTP API)
@@ -554,6 +555,9 @@ export GEMINI_API_KEY=your-key-here
 
 # or Claude Code CLI
 export CVESCAN_AI_PROVIDER=claude
+
+# or Google Antigravity CLI
+export CVESCAN_AI_PROVIDER=antigravity
 
 # or OpenCode CLI
 export CVESCAN_AI_PROVIDER=opencode

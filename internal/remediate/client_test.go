@@ -398,3 +398,134 @@ exit 1
 		t.Fatalf("err = %v, want stdout error", err)
 	}
 }
+
+func TestSelectProviderAntigravity(t *testing.T) {
+	old := lookPath
+	t.Cleanup(func() { lookPath = old })
+
+	lookPath = func(file string) (string, error) {
+		if file == "agy" {
+			return "/usr/local/bin/agy", nil
+		}
+		return "", os.ErrNotExist
+	}
+
+	for _, alias := range []string{"antigravity", "agy"} {
+		c := NewClientFor(alias, NewCacheAt(t.TempDir()))
+		if c.Name() != "antigravity" || !c.Available() {
+			t.Fatalf("%s: name=%s available=%v", alias, c.Name(), c.Available())
+		}
+	}
+
+	t.Setenv("XAI_API_KEY", "")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	c := NewClientFor("auto", NewCacheAt(t.TempDir()))
+	if c.Name() != "antigravity" {
+		t.Fatalf("auto with agy on PATH selected %s, want antigravity", c.Name())
+	}
+}
+
+func TestAntigravitySuggestFlagsModelAndErrors(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args.txt")
+	bin := writeFakeCLI(t, fmt.Sprintf(`printf '%%s\0' "$@" > %q
+printf -- '- Upgrade Safari to the latest release\n- Verify the patch level\n'
+`, argsFile))
+
+	t.Setenv("ANTIGRAVITY_MODEL", "")
+	t.Setenv("AGY_MODEL", "")
+	t.Setenv("CVESCAN_AI_MODEL", "gemini-4-neon-high")
+	p := newAntigravityProviderFromEnv()
+	p.bin = bin
+
+	tips, err := p.Suggest(context.Background(), report.Finding{CVEID: "CVE-2026-1", App: "Safari"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tips) != 2 || tips[0] != "Upgrade Safari to the latest release" {
+		t.Fatalf("tips = %v", tips)
+	}
+
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+	wantPairs := [][2]string{
+		{"--output-format", "text"},
+		{"--model", "gemini-4-neon-high"},
+	}
+	for _, pair := range wantPairs {
+		found := false
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == pair[0] && args[i+1] == pair[1] {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing %q %q in args=%q", pair[0], pair[1], args)
+		}
+	}
+	hasDisableSlash := false
+	hasPrint := false
+	for i, a := range args {
+		if a == "--disable-slash-commands" {
+			hasDisableSlash = true
+		}
+		if a == "-p" && i+1 < len(args) && strings.Contains(args[i+1], "CVE-2026-1") {
+			hasPrint = true
+		}
+	}
+	if !hasDisableSlash || !hasPrint {
+		t.Fatalf("args = %q, want --disable-slash-commands and -p <prompt>", args)
+	}
+
+	// Precedence: ANTIGRAVITY_MODEL > AGY_MODEL > CVESCAN_AI_MODEL.
+	t.Setenv("AGY_MODEL", "gemini-4-hydrogen")
+	if got := newAntigravityProviderFromEnv().model; got != "gemini-4-hydrogen" {
+		t.Fatalf("AGY_MODEL precedence: got %q, want gemini-4-hydrogen", got)
+	}
+	t.Setenv("ANTIGRAVITY_MODEL", "gemini-4-carbon")
+	if got := newAntigravityProviderFromEnv().model; got != "gemini-4-carbon" {
+		t.Fatalf("ANTIGRAVITY_MODEL precedence: got %q, want gemini-4-carbon", got)
+	}
+
+	// Omitting model when unset.
+	t.Setenv("ANTIGRAVITY_MODEL", "")
+	t.Setenv("AGY_MODEL", "")
+	t.Setenv("CVESCAN_AI_MODEL", "")
+	p = newAntigravityProviderFromEnv()
+	p.bin = bin
+	if _, err := p.Suggest(context.Background(), report.Finding{CVEID: "CVE-2026-1", App: "Safari"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "--model") {
+		t.Fatalf("expected no --model flag when unset, got args:\n%s", raw)
+	}
+
+	// Stdout fallback and stderr priority on failure.
+	failStdout := writeFakeCLI(t, `printf 'not signed in\n'
+exit 1
+`)
+	p = &antigravityProvider{bin: failStdout}
+	_, err = p.Suggest(context.Background(), report.Finding{CVEID: "CVE-2026-1", App: "Safari"})
+	if err == nil || !strings.Contains(err.Error(), "not signed in") {
+		t.Fatalf("err = %v, want stdout error", err)
+	}
+
+	failStderr := writeFakeCLI(t, `printf 'stdout text\n'
+printf 'auth expired\n' >&2
+exit 1
+`)
+	p = &antigravityProvider{bin: failStderr}
+	_, err = p.Suggest(context.Background(), report.Finding{CVEID: "CVE-2026-1", App: "Safari"})
+	if err == nil || !strings.Contains(err.Error(), "auth expired") {
+		t.Fatalf("err = %v, want stderr error", err)
+	}
+}

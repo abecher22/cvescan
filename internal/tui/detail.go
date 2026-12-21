@@ -211,7 +211,7 @@ func recommendationsSection(width int, ruleTips, aiTips []string) string {
 		}
 	} else {
 		b.WriteString("\n")
-		b.WriteString(detailDimStyle.Render("  Press a to ask AI for more tips (xai, chatgpt, gemini, claude, opencode)."))
+		b.WriteString(detailDimStyle.Render("  Press a to ask AI for more tips (xai, chatgpt, gemini, claude, antigravity, opencode)."))
 		b.WriteString("\n")
 	}
 	return b.String()
