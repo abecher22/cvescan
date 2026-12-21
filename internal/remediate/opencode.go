@@ -15,7 +15,12 @@ import (
 
 // opencodeProvider shells out to the OpenCode CLI (`opencode run`).
 type opencodeProvider struct {
-	bin string // optional override for tests
+	bin   string // optional override for tests
+	model string
+}
+
+func newOpencodeProviderFromEnv() *opencodeProvider {
+	return &opencodeProvider{model: aiModelFromEnv("OPENCODE_MODEL")}
 }
 
 func (p *opencodeProvider) Name() string { return "opencode" }
@@ -46,21 +51,22 @@ func (p *opencodeProvider) Suggest(ctx context.Context, f report.Finding) ([]str
 	}
 
 	prompt := systemPrompt + "\n\n" + userPrompt(f)
-	cmd := exec.CommandContext(ctx, bin,
+	args := []string{
 		"run",
 		"--archived",
 		"--format", "json",
 		"--title", "cvescan-remediate",
-		prompt,
-	)
+	}
+	if p.model != "" {
+		args = append(args, "--model", p.model)
+	}
+	args = append(args, prompt)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
+		msg := cliErrorMessage(stderr.String(), stdout.String(), err)
 		return nil, fmt.Errorf("opencode: %s", util.Truncate(msg, 300))
 	}
 

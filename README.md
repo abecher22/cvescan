@@ -533,10 +533,11 @@ Mac-specific suggestions. Choose a provider with `CVESCAN_AI_PROVIDER`:
 | `opencode` | [OpenCode](https://opencode.ai) CLI | `opencode` on `PATH` |
 
 Optional model overrides: `XAI_MODEL` (default `grok-4.7`), `OPENAI_MODEL`
-(default `gpt-4o-mini`), `GEMINI_MODEL` (default `gemini-2.0-flash`), or the
-shared `CVESCAN_AI_MODEL` for whichever provider is selected. The same two
-settings can live in the [config file](#config-file) as `ai.provider` and
-`ai.model`, so you can pin both without exporting anything.
+(default `gpt-4o-mini`), `GEMINI_MODEL` (default `gemini-2.0-flash`),
+`CLAUDE_MODEL`, `OPENCODE_MODEL`, or the shared `CVESCAN_AI_MODEL` for
+whichever provider is selected. The same two settings can live in the
+[config file](#config-file) as `ai.provider` and `ai.model`, so you can pin
+both without exporting anything.
 
 ```sh
 # xAI (HTTP API)

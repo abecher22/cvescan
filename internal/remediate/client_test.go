@@ -252,3 +252,149 @@ func TestSelectChatGPTAndGemini(t *testing.T) {
 		t.Fatal("google alias")
 	}
 }
+
+func writeFakeCLI(t *testing.T, script string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "fake-cli")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestClaudeSuggestFlagsAndModel(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args.txt")
+	bin := writeFakeCLI(t, fmt.Sprintf(`printf '%%s\n' "$@" > %q
+printf -- '- Update the package\n- Restart the service\n'
+`, argsFile))
+
+	t.Setenv("CLAUDE_MODEL", "")
+	t.Setenv("CVESCAN_AI_MODEL", "sonnet")
+	p := newClaudeProviderFromEnv()
+	p.bin = bin
+
+	tips, err := p.Suggest(context.Background(), report.Finding{CVEID: "CVE-2026-1", App: "Safari"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tips) != 2 || tips[0] != "Update the package" {
+		t.Fatalf("tips = %v", tips)
+	}
+
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	for _, forbidden := range []string{"--bare", "--restricted"} {
+		for _, a := range args {
+			if a == forbidden {
+				t.Fatalf("claude invoked with %s (breaks OAuth/user settings): args=%q", forbidden, args)
+			}
+		}
+	}
+	wantPairs := [][2]string{
+		{"--tools", ""},
+		{"--output-format", "text"},
+		{"--model", "sonnet"},
+	}
+	for _, pair := range wantPairs {
+		found := false
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == pair[0] && args[i+1] == pair[1] {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing %q %q in args=%q", pair[0], pair[1], args)
+		}
+	}
+}
+
+func TestClaudeSuggestModelPrecedenceAndDefault(t *testing.T) {
+	t.Setenv("CVESCAN_AI_MODEL", "sonnet")
+	t.Setenv("CLAUDE_MODEL", "opus")
+	if got := newClaudeProviderFromEnv().model; got != "opus" {
+		t.Fatalf("CLAUDE_MODEL precedence: got %q, want opus", got)
+	}
+
+	t.Setenv("CLAUDE_MODEL", "")
+	t.Setenv("CVESCAN_AI_MODEL", "")
+	argsFile := filepath.Join(t.TempDir(), "args.txt")
+	bin := writeFakeCLI(t, fmt.Sprintf(`printf '%%s\n' "$@" > %q
+printf -- '- Upgrade now\n'
+`, argsFile))
+	p := newClaudeProviderFromEnv()
+	p.bin = bin
+	if _, err := p.Suggest(context.Background(), report.Finding{CVEID: "CVE-2026-1", App: "Safari"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "--model") {
+		t.Fatalf("expected no --model flag when unset, got args:\n%s", raw)
+	}
+}
+
+func TestClaudeSuggestErrorFallsBackToStdout(t *testing.T) {
+	// claude -p prints auth errors such as "Not logged in" to stdout while
+	// leaving stderr empty. Surface that message instead of "exit status 1".
+	bin := writeFakeCLI(t, `printf 'Not logged in · Please run /login\n'
+exit 1
+`)
+	p := &claudeProvider{bin: bin}
+	_, err := p.Suggest(context.Background(), report.Finding{CVEID: "CVE-2026-1", App: "Safari"})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "Not logged in") {
+		t.Fatalf("err = %q, want stdout error message", err)
+	}
+
+	// Stderr still takes priority when both streams carry output.
+	binBoth := writeFakeCLI(t, `printf 'stdout noise\n'
+printf 'stderr failure\n' >&2
+exit 1
+`)
+	p = &claudeProvider{bin: binBoth}
+	_, err = p.Suggest(context.Background(), report.Finding{CVEID: "CVE-2026-1", App: "Safari"})
+	if err == nil || !strings.Contains(err.Error(), "stderr failure") {
+		t.Fatalf("err = %v, want stderr message", err)
+	}
+}
+
+func TestOpenCodeSuggestModelAndStdoutError(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args.txt")
+	bin := writeFakeCLI(t, fmt.Sprintf(`printf '%%s\n' "$@" > %q
+printf '{"type":"text","part":{"type":"text","text":"- Upgrade package"}}\n'
+`, argsFile))
+
+	t.Setenv("OPENCODE_MODEL", "")
+	t.Setenv("CVESCAN_AI_MODEL", "anthropic/claude-sonnet-4-5")
+	p := newOpencodeProviderFromEnv()
+	p.bin = bin
+
+	tips, err := p.Suggest(context.Background(), report.Finding{CVEID: "CVE-2026-1", App: "Safari"})
+	if err != nil || len(tips) != 1 || tips[0] != "Upgrade package" {
+		t.Fatalf("tips=%v err=%v", tips, err)
+	}
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "--model\nanthropic/claude-sonnet-4-5\n") {
+		t.Fatalf("expected --model in opencode args, got:\n%s", raw)
+	}
+
+	failBin := writeFakeCLI(t, `printf 'provider not configured\n'
+exit 1
+`)
+	p = &opencodeProvider{bin: failBin}
+	_, err = p.Suggest(context.Background(), report.Finding{CVEID: "CVE-2026-1", App: "Safari"})
+	if err == nil || !strings.Contains(err.Error(), "provider not configured") {
+		t.Fatalf("err = %v, want stdout error", err)
+	}
+}

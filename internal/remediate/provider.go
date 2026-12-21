@@ -18,12 +18,12 @@ var ErrUnavailable = errors.New("no AI provider available")
 // ErrNoAPIKey is returned when the xAI provider has no XAI_API_KEY.
 var ErrNoAPIKey = errors.New("XAI_API_KEY is not set")
 
-// aiModelFromEnv returns the model name for an HTTP AI provider: the first
+// aiModelFromEnv returns the model name for an AI provider: the first
 // non-empty value among the named provider-specific variable (OPENAI_MODEL,
-// GEMINI_MODEL, …) and the shared CVESCAN_AI_MODEL override that the config
-// file sets. It returns "" when none is set, so the caller falls back to its
-// own default. The provider-specific variable wins, keeping the established
-// precedence.
+// GEMINI_MODEL, CLAUDE_MODEL, …) and the shared CVESCAN_AI_MODEL override that
+// the config file sets. It returns "" when none is set, so the caller falls
+// back to its own default. The provider-specific variable wins, keeping the
+// established precedence.
 func aiModelFromEnv(names ...string) string {
 	for _, name := range names {
 		if m := strings.TrimSpace(os.Getenv(name)); m != "" {
@@ -34,6 +34,19 @@ func aiModelFromEnv(names ...string) string {
 		return m
 	}
 	return ""
+}
+
+// cliErrorMessage picks the most informative error text from a failed CLI
+// invocation: stderr first, then stdout (some CLIs such as `claude -p` print
+// auth and runtime errors to stdout), and finally the exec error itself.
+func cliErrorMessage(stderr, stdout string, err error) string {
+	if msg := strings.TrimSpace(stderr); msg != "" {
+		return msg
+	}
+	if msg := strings.TrimSpace(stdout); msg != "" {
+		return msg
+	}
+	return err.Error()
 }
 
 // lookPath finds an executable on PATH. Tests may replace it.
@@ -89,9 +102,9 @@ func selectProvider(name string) Provider {
 	case "gemini", "google":
 		return newGeminiProviderFromEnv()
 	case "claude":
-		return &claudeProvider{}
+		return newClaudeProviderFromEnv()
 	case "opencode":
-		return &opencodeProvider{}
+		return newOpencodeProviderFromEnv()
 	default:
 		return &missingProvider{want: name}
 	}
@@ -103,8 +116,8 @@ func autoProvider() Provider {
 		newXAIProviderFromEnv(),
 		newOpenAIProviderFromEnv(),
 		newGeminiProviderFromEnv(),
-		&claudeProvider{},
-		&opencodeProvider{},
+		newClaudeProviderFromEnv(),
+		newOpencodeProviderFromEnv(),
 	} {
 		if p.Available() {
 			return p

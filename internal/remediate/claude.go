@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
-	"strings"
 
 	"github.com/abecher22/cvescan/internal/report"
 	"github.com/abecher22/cvescan/internal/util"
@@ -13,7 +12,12 @@ import (
 
 // claudeProvider shells out to the Claude Code CLI (`claude -p`).
 type claudeProvider struct {
-	bin string // optional override for tests
+	bin   string // optional override for tests
+	model string
+}
+
+func newClaudeProviderFromEnv() *claudeProvider {
+	return &claudeProvider{model: aiModelFromEnv("CLAUDE_MODEL")}
 }
 
 func (p *claudeProvider) Name() string { return "claude" }
@@ -43,23 +47,28 @@ func (p *claudeProvider) Suggest(ctx context.Context, f report.Finding) ([]strin
 		return nil, fmt.Errorf("%w: %s", ErrUnavailable, p.UnavailableHint())
 	}
 
-	// --bare/--restricted keep the call non-interactive and tool-light.
-	cmd := exec.CommandContext(ctx, bin,
+	// Print mode with tools disabled and no session persistence keeps the call
+	// non-interactive and stateless while preserving OAuth/keychain auth and
+	// user settings (--bare skips OAuth/keychain reads, and --restricted
+	// ignores user settings).
+	args := []string{
 		"-p",
-		"--bare",
-		"--restricted",
+		"--no-session-persistence",
+		"--tools", "",
 		"--output-format", "text",
 		"--system-prompt", systemPrompt,
-		userPrompt(f),
-	)
+	}
+	if p.model != "" {
+		args = append(args, "--model", p.model)
+	}
+	args = append(args, "--", userPrompt(f))
+
+	cmd := exec.CommandContext(ctx, bin, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
+		msg := cliErrorMessage(stderr.String(), stdout.String(), err)
 		return nil, fmt.Errorf("claude: %s", util.Truncate(msg, 300))
 	}
 	tips := parseTips(stdout.String())
