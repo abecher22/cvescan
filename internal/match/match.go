@@ -250,6 +250,9 @@ func affectedRange(m nvd.CPEMatch) string {
 // conservative choice: an AND node then fails (no proven impact) and an OR
 // node still succeeds when one of our products matches.
 func nodeAffects(node nvd.Node, target ProductTarget, installed string) (bool, string) {
+	if node.Negate {
+		return false, ""
+	}
 	if len(node.CPEMatch) > 0 {
 		results := make([]bool, len(node.CPEMatch))
 		var matched string
@@ -304,15 +307,171 @@ func combineResults(results []bool, operator string) bool {
 	return false
 }
 
-// configurationsAffect reports whether any configuration of the CVE covers
+// ConfigurationsAffect reports whether any configuration of the CVE covers
 // the installed version of the target product.
+//
+// For a top-level AND configuration (the NVD 2.0 pattern pairing a vulnerable
+// application node with a non-vulnerable OS node, e.g. "app X running on
+// Windows"), a match is rejected when any sibling node restricts the
+// configuration exclusively to an OS other than target.Platform.
 func ConfigurationsAffect(configs []nvd.Configuration, target ProductTarget, installed string) (bool, string) {
 	for _, cfg := range configs {
-		for _, node := range cfg.Nodes {
-			if ok, r := nodeAffects(node, target, installed); ok {
-				return true, r
-			}
+		if cfg.Negate {
+			continue
+		}
+		if ok, r := configAffects(cfg, target, installed); ok {
+			return true, r
 		}
 	}
 	return false, ""
+}
+
+func configAffects(cfg nvd.Configuration, target ProductTarget, installed string) (bool, string) {
+	var matched string
+	for _, node := range cfg.Nodes {
+		if ok, r := nodeAffects(node, target, installed); ok {
+			matched = r
+			break
+		}
+	}
+	if matched == "" {
+		return false, ""
+	}
+	if strings.EqualFold(cfg.Operator, "AND") && target.Platform != "" {
+		for _, node := range cfg.Nodes {
+			if nodeExcludesPlatform(node, target.Platform) {
+				return false, ""
+			}
+		}
+	}
+	return true, matched
+}
+
+// nodeExcludesPlatform reports whether node can only be satisfied on an OS
+// other than goos. Non-OS operands and unrecognized OS CPEs never exclude a
+// platform, so unknown data cannot hide a finding.
+func nodeExcludesPlatform(node nvd.Node, goos string) bool {
+	if goos == "" || node.Negate {
+		return false
+	}
+	if len(node.CPEMatch) > 0 {
+		if strings.EqualFold(node.Operator, "AND") {
+			for _, m := range node.CPEMatch {
+				if cpeExcludesPlatform(m.Criteria, goos) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, m := range node.CPEMatch {
+			if !cpeExcludesPlatform(m.Criteria, goos) {
+				return false
+			}
+		}
+		return true
+	}
+	if len(node.Nodes) > 0 {
+		if strings.EqualFold(node.Operator, "AND") {
+			for _, child := range node.Nodes {
+				if nodeExcludesPlatform(child, goos) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, child := range node.Nodes {
+			if !nodeExcludesPlatform(child, goos) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func cpeExcludesPlatform(criteria, goos string) bool {
+	part, vendor, product, _, err := nvd.ParseCPE(criteria)
+	if err != nil || part != "o" {
+		return false
+	}
+	fam := osPlatformFamily(vendor, product)
+	return fam != "" && fam != goos
+}
+
+// osPlatformFamily maps the vendor and product of an OS CPE (part "o") to its
+// GOOS-style platform family, or "other" for known mobile/appliance OSes.
+// Unrecognized values return "" so unfamiliar OS CPEs never hide a finding.
+func osPlatformFamily(vendor, product string) string {
+	vendor = strings.ToLower(strings.TrimSpace(vendor))
+	product = strings.ToLower(strings.TrimSpace(product))
+	if product == "" {
+		return ""
+	}
+	if vendor == "microsoft" {
+		if product == "windows" || strings.HasPrefix(product, "windows_") {
+			return "windows"
+		}
+		return ""
+	}
+	if vendor == "apple" {
+		return appleOSFamily(product)
+	}
+	if fam := unixOrMobileOSFamily(vendor, product); fam != "" {
+		return fam
+	}
+	if vendor == "linux" || isLinuxDistro(vendor, product) {
+		return "linux"
+	}
+	return ""
+}
+
+func appleOSFamily(product string) string {
+	switch {
+	case product == "macos" || product == "mac_os" || product == "os_x" || product == "darwin" ||
+		strings.HasPrefix(product, "mac_os_x"):
+		return "darwin"
+	case product == "iphone_os" || product == "ios" || product == "ipados" || product == "ipad_os" ||
+		product == "watchos" || product == "tvos" || product == "visionos":
+		return "other"
+	default:
+		return ""
+	}
+}
+
+func unixOrMobileOSFamily(vendor, product string) string {
+	switch {
+	case vendor == "google" && (product == "android" || strings.HasPrefix(product, "android_") ||
+		product == "chrome_os" || product == "chromeos" || product == "wear_os" || product == "fuchsia"):
+		return "other"
+	case product == "freebsd" || strings.HasPrefix(product, "freebsd_"):
+		return "freebsd"
+	case product == "openbsd" || strings.HasPrefix(product, "openbsd_"):
+		return "openbsd"
+	case product == "netbsd" || strings.HasPrefix(product, "netbsd_"):
+		return "netbsd"
+	case product == "solaris" || product == "sunos" || strings.HasPrefix(product, "solaris_"):
+		return "solaris"
+	case product == "aix" || strings.HasPrefix(product, "aix_"):
+		return "aix"
+	case product == "hp-ux" || product == "hpux" ||
+		(vendor == "cisco" && (product == "ios" || strings.HasPrefix(product, "ios_") || strings.HasPrefix(product, "nx-os"))):
+		return "other"
+	default:
+		return ""
+	}
+}
+
+func isLinuxDistro(vendor, product string) bool {
+	if strings.Contains(product, "linux") || product == "fedora" || strings.HasPrefix(product, "fedora_") {
+		return true
+	}
+	switch vendor {
+	case "canonical", "ubuntu", "fedoraproject", "centos",
+		"almalinux", "rockylinux", "alpinelinux", "archlinux", "gentoo",
+		"opensuse", "raspbian", "kali", "nixos", "slackware":
+		return true
+	case "debian":
+		return !strings.Contains(product, "kfreebsd")
+	}
+	return false
 }

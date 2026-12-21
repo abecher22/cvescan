@@ -90,11 +90,14 @@ type CVSSMetric struct {
 }
 
 type Configuration struct {
-	Nodes []Node `json:"nodes"`
+	Operator string `json:"operator,omitempty"`
+	Negate   bool   `json:"negate,omitempty"`
+	Nodes    []Node `json:"nodes"`
 }
 
 type Node struct {
 	Operator string     `json:"operator"`
+	Negate   bool       `json:"negate,omitempty"`
 	CPEMatch []CPEMatch `json:"cpeMatch"`
 	Nodes    []Node     `json:"nodes"`
 }

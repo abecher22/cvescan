@@ -181,3 +181,91 @@ func TestCpeMatchVersionSchemeMismatch(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigurationsAffectANDPlatformFilter(t *testing.T) {
+	appMatch := nvd.CPEMatch{
+		Criteria:            "cpe:2.3:a:vendor:app:*:*:*:*:*:*:*:*",
+		VersionEndExcluding: "2.0",
+	}
+	andCfg := func(osCriteria ...string) []nvd.Configuration {
+		osMatches := make([]nvd.CPEMatch, len(osCriteria))
+		for i, c := range osCriteria {
+			osMatches[i] = nvd.CPEMatch{Vulnerable: boolPtr(false), Criteria: c}
+		}
+		return []nvd.Configuration{{
+			Operator: "AND",
+			Nodes: []nvd.Node{
+				{Operator: "OR", CPEMatch: []nvd.CPEMatch{appMatch}},
+				{Operator: "OR", CPEMatch: osMatches},
+			},
+		}}
+	}
+
+	cases := []struct {
+		name     string
+		platform string
+		configs  []nvd.Configuration
+		want     bool
+	}{
+		{"windows-only skipped on darwin", "darwin", andCfg("cpe:2.3:o:microsoft:windows_10:-:*:*:*:*:*:*:*", "cpe:2.3:o:microsoft:windows_11_24h2:-:*:*:*:*:*:*:*"), false},
+		{"windows-only skipped on linux", "linux", andCfg("cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*"), false},
+		{"macos-only kept on darwin", "darwin", andCfg("cpe:2.3:o:apple:macos:-:*:*:*:*:*:*:*"), true},
+		{"mac_os_x kept on darwin", "darwin", andCfg("cpe:2.3:o:apple:mac_os_x:-:*:*:*:*:*:*:*"), true},
+		{"macos-only skipped on linux", "linux", andCfg("cpe:2.3:o:apple:macos:-:*:*:*:*:*:*:*"), false},
+		{"linux-only kept on linux", "linux", andCfg("cpe:2.3:o:linux:linux_kernel:-:*:*:*:*:*:*:*"), true},
+		{"ubuntu-only kept on linux", "linux", andCfg("cpe:2.3:o:canonical:ubuntu_linux:22.04:*:*:*:*:*:*:*"), true},
+		{"linux-only skipped on darwin", "darwin", andCfg("cpe:2.3:o:redhat:enterprise_linux:9.0:*:*:*:*:*:*:*"), false},
+		{"windows or macos kept on darwin", "darwin", andCfg("cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*", "cpe:2.3:o:apple:macos:-:*:*:*:*:*:*:*"), true},
+		{"windows or macos skipped on linux", "linux", andCfg("cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*", "cpe:2.3:o:apple:macos:-:*:*:*:*:*:*:*"), false},
+		{"ios-only skipped on darwin", "darwin", andCfg("cpe:2.3:o:apple:iphone_os:-:*:*:*:*:*:*:*"), false},
+		{"android-only skipped on linux", "linux", andCfg("cpe:2.3:o:google:android:-:*:*:*:*:*:*:*"), false},
+		{"unrecognized OS conservatively kept", "darwin", andCfg("cpe:2.3:o:acme:custom_os:-:*:*:*:*:*:*:*"), true},
+		{"non-OS companion app kept", "darwin", andCfg("cpe:2.3:a:other:host_app:1.0:*:*:*:*:*:*:*"), true},
+		{"empty platform keeps windows-only", "", andCfg("cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*"), true},
+		{"negated windows node does not exclude darwin", "darwin", []nvd.Configuration{{
+			Operator: "AND",
+			Nodes: []nvd.Node{
+				{Operator: "OR", CPEMatch: []nvd.CPEMatch{appMatch}},
+				{Operator: "OR", Negate: true, CPEMatch: []nvd.CPEMatch{{Vulnerable: boolPtr(false), Criteria: "cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*"}}},
+			},
+		}}, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := ProductTarget{Part: "a", Vendor: "vendor", Product: "app", Platform: tc.platform}
+			got, _ := ConfigurationsAffect(tc.configs, target, "1.5")
+			if got != tc.want {
+				t.Fatalf("ConfigurationsAffect(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestConfigurationsAffectMultiPlatformANDConfigs(t *testing.T) {
+	// Different fixed versions per OS: 1.8 is vulnerable on Windows (<2.0)
+	// but already fixed on macOS (<1.5).
+	configs := []nvd.Configuration{
+		{
+			Operator: "AND",
+			Nodes: []nvd.Node{
+				{Operator: "OR", CPEMatch: []nvd.CPEMatch{{Criteria: "cpe:2.3:a:vendor:app:*:*:*:*:*:*:*:*", VersionEndExcluding: "2.0"}}},
+				{Operator: "OR", CPEMatch: []nvd.CPEMatch{{Vulnerable: boolPtr(false), Criteria: "cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*"}}},
+			},
+		},
+		{
+			Operator: "AND",
+			Nodes: []nvd.Node{
+				{Operator: "OR", CPEMatch: []nvd.CPEMatch{{Criteria: "cpe:2.3:a:vendor:app:*:*:*:*:*:*:*:*", VersionEndExcluding: "1.5"}}},
+				{Operator: "OR", CPEMatch: []nvd.CPEMatch{{Vulnerable: boolPtr(false), Criteria: "cpe:2.3:o:apple:macos:-:*:*:*:*:*:*:*"}}},
+			},
+		},
+	}
+	target := ProductTarget{Part: "a", Vendor: "vendor", Product: "app", Platform: "darwin"}
+	if ok, _ := ConfigurationsAffect(configs, target, "1.8"); ok {
+		t.Fatal("1.8 should not match Windows <2.0 config when scanning darwin")
+	}
+	if ok, rng := ConfigurationsAffect(configs, target, "1.4"); !ok || rng != "<1.5" {
+		t.Fatalf("1.4 on darwin got ok=%v rng=%q, want ok=true rng=<1.5", ok, rng)
+	}
+}
