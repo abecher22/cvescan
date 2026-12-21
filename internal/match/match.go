@@ -123,6 +123,10 @@ func CPEMatchApplies(m nvd.CPEMatch, target ProductTarget, installed string) (bo
 		return false, ""
 	}
 
+	if !compatibleVersionScheme(m, installed) {
+		return false, ""
+	}
+
 	if m.VersionStartIncluding != "" && version.Compare(installed, m.VersionStartIncluding) < 0 {
 		return false, ""
 	}
@@ -136,6 +140,79 @@ func CPEMatchApplies(m nvd.CPEMatch, target ProductTarget, installed string) (bo
 		return false, ""
 	}
 	return true, affectedRange(m)
+}
+
+type versionScheme int
+
+const (
+	schemeNumeric versionScheme = iota
+	schemeYear                  // 4-digit calendar year major, e.g. "2002" or "2024.1"
+	schemeDate                  // 8-digit YYYYMMDD major, e.g. "20210501"
+)
+
+// classifyVersionScheme identifies the numbering family of a version string's
+// major component so range checks do not compare incompatible tracks against
+// each other (for example, Microsoft Outlook 16.118 against a legacy NVD bound
+// of <=2002, which names the Outlook 2002 marketing year rather than a numeric
+// version).
+func classifyVersionScheme(v string) versionScheme {
+	v = strings.TrimSpace(v)
+	if len(v) > 1 && (v[0] == 'v' || v[0] == 'V') && v[1] >= '0' && v[1] <= '9' {
+		v = v[1:]
+	}
+	if i := strings.IndexAny(v, ".+-"); i >= 0 {
+		v = v[:i]
+	}
+	switch len(v) {
+	case 4:
+		if y, ok := parseASCIIUint(v); ok && y >= 1970 && y <= 2099 {
+			return schemeYear
+		}
+	case 8:
+		if y, ok := parseASCIIUint(v[:4]); ok && y >= 1970 && y <= 2099 {
+			m, mok := parseASCIIUint(v[4:6])
+			d, dok := parseASCIIUint(v[6:8])
+			if mok && dok && m >= 1 && m <= 12 && d >= 1 && d <= 31 {
+				return schemeDate
+			}
+		}
+	}
+	return schemeNumeric
+}
+
+func parseASCIIUint(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		n = n*10 + int(s[i]-'0')
+	}
+	return n, true
+}
+
+// compatibleVersionScheme reports whether installed shares a version scheme
+// with at least one bound on m. Ranges whose bounds all live on a different
+// scheme (such as a marketing-year <=2002 bound evaluated against 16.118, or
+// a >=1.0 bound evaluated against 2024.1) describe a different numbering track
+// and cannot be ordered reliably against installed. Ranges that explicitly
+// span schemes (e.g. >=15.0,<2016.2) still match versions in either scheme.
+func compatibleVersionScheme(m nvd.CPEMatch, installed string) bool {
+	want := classifyVersionScheme(installed)
+	for _, bound := range []string{
+		m.VersionStartIncluding,
+		m.VersionStartExcluding,
+		m.VersionEndIncluding,
+		m.VersionEndExcluding,
+	} {
+		if bound != "" && classifyVersionScheme(bound) == want {
+			return true
+		}
+	}
+	return false
 }
 
 func hasVersionConstraints(m nvd.CPEMatch) bool {

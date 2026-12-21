@@ -138,3 +138,46 @@ func TestConfigurationsAffectORNode(t *testing.T) {
 		t.Fatalf("got ok=%v rng=%q", ok, rng)
 	}
 }
+
+func TestCpeMatchVersionSchemeMismatch(t *testing.T) {
+	outlook := ProductTarget{Part: "a", Vendor: "microsoft", Product: "outlook", Platform: "darwin"}
+	criteria := "cpe:2.3:a:microsoft:outlook:*:*:*:*:*:*:*:*"
+
+	cases := []struct {
+		name      string
+		startInc  string
+		endInc    string
+		endExc    string
+		installed string
+		want      bool
+	}{
+		{"numeric vs year upper bound (CVE-2001-0538)", "", "2002", "", "16.118", false},
+		{"numeric vs dotted CalVer upper bound", "", "", "2024.2", "16.118", false},
+		{"year vs numeric lower bound", "1.0", "", "", "2024.1", false},
+		{"year vs year upper bound matches", "", "2002", "", "2000", true},
+		{"CalVer vs CalVer upper bound matches", "", "", "2024.2", "2024.1", true},
+		{"CalVer above CalVer upper bound", "", "", "2024.2", "2024.2", false},
+		{"numeric vs YYYYMMDD upper bound", "", "20210501", "", "16.118", false},
+		{"year vs YYYYMMDD upper bound", "", "20210501", "", "2026.1", false},
+		{"YYYYMMDD vs YYYYMMDD upper bound matches", "", "", "20220101", "20210501", true},
+		{"explicit cross-scheme range matches numeric", "15.0", "", "2016.2", "15.5", true},
+		{"explicit cross-scheme range matches year", "15.0", "", "2016.2", "2016.1", true},
+		{"v-prefixed year matches year bound", "", "", "v2025.0", "v2024.3", true},
+		{"non-year 4-digit major stays numeric", "", "", "3000", "16.118", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := nvd.CPEMatch{
+				Criteria:              criteria,
+				VersionStartIncluding: tc.startInc,
+				VersionEndIncluding:   tc.endInc,
+				VersionEndExcluding:   tc.endExc,
+			}
+			got, _ := CPEMatchApplies(m, outlook, tc.installed)
+			if got != tc.want {
+				t.Fatalf("CPEMatchApplies(%+v, %q) = %v, want %v", m, tc.installed, got, tc.want)
+			}
+		})
+	}
+}
