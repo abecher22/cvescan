@@ -82,6 +82,12 @@ func TestCompareSemver(t *testing.T) {
 		{"whitespace trimmed", "1.2.3 ", " 1.2.3", 0},
 		{"lexicographic fallback", "abc", "abd", -1},
 		{"date-like cores", "20231129", "77.0", 1},
+		// Half-year release streams (VMware Fusion style).
+		{"numeric release above half-year stream", "26.5.0", "26h1", 1},
+		{"numeric release above half-year update", "26.5.0", "26h1u1", 1},
+		{"half-year stream below next", "25h2", "26h1", -1},
+		{"half-year update above base", "26h1", "26h1u1", -1},
+		{"half-year update below next stream", "26h1u1", "26h2", -1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

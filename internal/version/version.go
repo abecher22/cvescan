@@ -1,7 +1,6 @@
 package version
 
 import (
-	"strconv"
 	"strings"
 )
 
@@ -33,9 +32,11 @@ func Normalize(v string) string {
 // Versions are parsed semver-style: an optional leading "v" (only when
 // followed by a digit), a dot-separated numeric core, an optional "-"
 // pre-release part, and optional "+build" metadata, which is ignored per
-// semver §10. Core components are compared numerically when both are
-// numeric and lexicographically otherwise; missing components are treated
-// as "0".
+// semver §10. Each core component is split into a leading numeric prefix
+// and a trailing suffix; the prefixes are compared numerically and, when
+// equal, the suffixes are compared lexicographically with a bare component
+// ranking above a suffixed one (so "26" > "26h1"). Missing components are
+// treated as "0".
 //
 // When the cores are equal, the pre-release decides: a pre-release version
 // ranks below the release (1.2.3-rc1 < 1.2.3), fixing the old behavior
@@ -175,18 +176,52 @@ func compareNumeric(a, b string) int {
 	return strings.Compare(a, b)
 }
 
+// compareComponent compares one core component by splitting it into a
+// leading numeric prefix and a trailing suffix: the prefixes are compared
+// by value and, when equal, the suffixes are compared lexicographically
+// with a bare component ranking above a suffixed one (so "26" > "26h1").
+// This keeps numeric releases like "26.5.0" above half-year release
+// streams like "26h1" that share the same numeric core, instead of falling
+// back to lexicographic order where "26" < "26h1". A component with no
+// numeric prefix ("abc") ranks below one with a numeric prefix.
 func compareComponent(a, b string) int {
-	an, aerr := strconv.ParseUint(a, 10, 64)
-	bn, berr := strconv.ParseUint(b, 10, 64)
-	if aerr == nil && berr == nil {
-		switch {
-		case an < bn:
-			return -1
-		case an > bn:
-			return 1
-		default:
-			return 0
+	an, as := splitNumericPrefix(a)
+	bn, bs := splitNumericPrefix(b)
+	switch {
+	case an != "" && bn == "":
+		return 1
+	case an == "" && bn != "":
+		return -1
+	case an != "" && bn != "":
+		if c := compareNumeric(an, bn); c != 0 {
+			return c
 		}
 	}
-	return strings.Compare(a, b)
+	// Equal numeric prefixes (or both empty): a bare component outranks a
+	// suffixed one; the rest is compared lexicographically.
+	switch {
+	case as == "" && bs != "":
+		return 1
+	case as != "" && bs == "":
+		return -1
+	}
+	return strings.Compare(as, bs)
+}
+
+// splitNumericPrefix splits s into its leading run of digits and the
+// remainder, stripping leading zeros from the numeric part. It returns
+// ("", s) unchanged when s does not start with a digit.
+func splitNumericPrefix(s string) (num, rest string) {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return "", s
+	}
+	num = strings.TrimLeft(s[:i], "0")
+	if num == "" {
+		num = "0"
+	}
+	return num, s[i:]
 }
