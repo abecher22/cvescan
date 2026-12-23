@@ -578,7 +578,8 @@ still appear; only the on-demand AI step is unavailable.
 Browser extensions are not application bundles, so `system_profiler` never
 reports them. cvescan enumerates them separately, from the profile
 directories browsers keep — `~/Library/Application Support` on a Mac, the
-XDG config directory and the Firefox profile roots on Linux:
+XDG config directory, the snap and flatpak sandboxes, and the Firefox profile
+roots on Linux:
 
 - **Chromium-family browsers** — Chrome (and Canary/Dev/Beta), Chromium,
   Edge, Brave, Vivaldi, Opera, DuckDuckGo, Arc: every
@@ -591,8 +592,11 @@ XDG config directory and the Firefox profile roots on Linux:
   directories).
 - **On Linux** — the Chromium family is read from `~/.config` (or
   `$XDG_CONFIG_HOME`): Chrome and its channels, Chromium, Edge and its
-  channels, Brave, Vivaldi, Opera. Firefox is read from all three profile
-  roots: the native install (`~/.mozilla/firefox`), the Ubuntu snap
+  channels, Brave, Vivaldi, Opera. Sandboxed installs are read too: the snap
+  sandboxes under `~/snap/<name>/current/.config` (Brave, Chromium, Opera)
+  and the flatpak sandboxes under `~/.var/app/<app-id>/config` (Brave,
+  Chromium, Edge, Vivaldi). Firefox is read from all three profile roots:
+  the native install (`~/.mozilla/firefox`), the Ubuntu snap
   (`~/snap/firefox/common/.mozilla/firefox`), and the flatpak install.
 
 The same extension found in several profiles or version folders is

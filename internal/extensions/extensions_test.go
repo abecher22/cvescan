@@ -130,6 +130,33 @@ func TestLinuxExtensionsFirefoxRoots(t *testing.T) {
 	}
 }
 
+func TestLinuxExtensionsChromiumSandboxRoots(t *testing.T) {
+	config, home := t.TempDir(), t.TempDir()
+	// The snap and the flatpak sandboxes each hold a browser profile with
+	// an extension under the browser's config directory.
+	snap := filepath.Join(home, "snap", "brave", "current", ".config", "BraveSoftware", "Brave-Browser", "Default", "Extensions", "aaabbbb", "1.0.0_0")
+	flatpakBrave := filepath.Join(home, ".var", "app", "com.brave.Browser", "config", "BraveSoftware", "Brave-Browser", "Default", "Extensions", "ccccddd", "2.0.0_0")
+	flatpakChromium := filepath.Join(home, ".var", "app", "org.chromium.Chromium", "config", "chromium", "Default", "Extensions", "eeeefff", "3.0.0_0")
+	mustWriteFile(t, filepath.Join(snap, "manifest.json"), `{"name":"Snap Ext","version":"1.0.0"}`)
+	mustWriteFile(t, filepath.Join(flatpakBrave, "manifest.json"), `{"name":"Flatpak Ext","version":"2.0.0"}`)
+	mustWriteFile(t, filepath.Join(flatpakChromium, "manifest.json"), `{"name":"Flatpak Chromium Ext","version":"3.0.0"}`)
+
+	exts := linuxExtensions(config, home)
+	if len(exts) != 3 {
+		t.Fatalf("got %d exts, want 3 (one per sandbox): %+v", len(exts), exts)
+	}
+	// Sorted by browser then name: the two Brave entries first, then Chromium.
+	want := []string{"Flatpak Ext", "Snap Ext", "Flatpak Chromium Ext"}
+	for i, name := range want {
+		if exts[i].Name != name {
+			t.Fatalf("ext %d = %q, want %q: %+v", i, exts[i].Name, name, exts)
+		}
+	}
+	if exts[0].Browser != "Brave" || exts[2].Browser != "Chromium" {
+		t.Fatalf("unexpected browsers: %+v", exts)
+	}
+}
+
 func TestDedupeExtensions(t *testing.T) {
 	in := []Extension{
 		{Browser: "Chrome", ID: "a", Version: "1", Name: "A"},

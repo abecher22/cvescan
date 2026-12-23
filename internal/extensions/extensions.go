@@ -105,6 +105,31 @@ var linuxChromiumBrowsers = []browserProfile{
 	{"Opera", "opera"},
 }
 
+// sandboxedBrowser is a Chromium-family browser installed through a sandbox
+// (snap or flatpak): its display name, the sandbox identifier — the snap name
+// or the flatpak app ID — and the config directory the sandbox keeps under
+// that identifier.
+type sandboxedBrowser struct{ name, sandbox, dir string }
+
+// linuxChromiumSnapBrowsers are the Chromium-family browsers that ship a
+// snap. The snap sandbox keeps its home under ~/snap/<name>/current and its
+// config under ~/snap/<name>/current/.config.
+var linuxChromiumSnapBrowsers = []sandboxedBrowser{
+	{"Brave", "brave", "BraveSoftware/Brave-Browser"},
+	{"Chromium", "chromium", "chromium"},
+	{"Opera", "opera", "opera"},
+}
+
+// linuxChromiumFlatpakBrowsers are the Chromium-family browsers that ship a
+// flatpak. The flatpak sandbox keeps its config under
+// ~/.var/app/<app-id>/config.
+var linuxChromiumFlatpakBrowsers = []sandboxedBrowser{
+	{"Brave", "com.brave.Browser", "BraveSoftware/Brave-Browser"},
+	{"Chromium", "org.chromium.Chromium", "chromium"},
+	{"Edge", "com.microsoft.Edge", "microsoft-edge"},
+	{"Vivaldi", "com.vivaldi.Vivaldi", "vivaldi"},
+}
+
 // List enumerates every browser extension on disk, across all supported
 // browsers of this platform. It is best-effort: unreadable or malformed
 // profiles are skipped rather than reported as errors.
@@ -151,13 +176,20 @@ func ListIn(support string) []Extension {
 	return dedupeExtensions(exts)
 }
 
-// linuxExtensions enumerates extensions under the XDG config directory and
-// the Linux Firefox profile roots; it is split out so tests can point it at
-// a fixture tree.
+// linuxExtensions enumerates extensions under the XDG config directory, the
+// snap and flatpak sandboxes of the Chromium-family browsers, and the Linux
+// Firefox profile roots; it is split out so tests can point it at a fixture
+// tree.
 func linuxExtensions(configDir, home string) []Extension {
 	var exts []Extension
 	for _, b := range linuxChromiumBrowsers {
 		exts = append(exts, chromiumExtensions(b.name, filepath.Join(configDir, b.dir))...)
+	}
+	for _, b := range linuxChromiumSnapBrowsers {
+		exts = append(exts, chromiumExtensions(b.name, filepath.Join(home, "snap", b.sandbox, "current", ".config", b.dir))...)
+	}
+	for _, b := range linuxChromiumFlatpakBrowsers {
+		exts = append(exts, chromiumExtensions(b.name, filepath.Join(home, ".var", "app", b.sandbox, "config", b.dir))...)
 	}
 	for _, root := range linuxFirefoxRoots(home) {
 		exts = append(exts, firefoxExtensions(root)...)
