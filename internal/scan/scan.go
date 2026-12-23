@@ -55,6 +55,12 @@ type Options struct {
 	// output modes, and never executes anything.
 	Fix bool
 
+	// VEX is the --vex mode: the run writes the findings as an OpenVEX
+	// document instead of the normal report. Like the other output modes it
+	// is headless, and unlike --sbom it is a scan-result format, so it works
+	// on a fresh scan and on a --load replay alike.
+	VEX bool
+
 	Load       string
 	AppsFilter string
 	FailOn     string
@@ -332,12 +338,13 @@ type Event struct {
 }
 
 // UseTUI reports whether the interactive TUI should open: by default on a
-// terminal, unless --json, --sarif, --sbom, --fix, --no-tui, or --diff was
-// given. --tui forces it. A diff run is always headless: the comparison is a
-// report, not a session. An SBOM run is headless too: it exports a document.
-// A --fix run is headless: it prints commands, not a session.
+// terminal, unless --json, --sarif, --sbom, --fix, --vex, --no-tui, or --diff
+// was given. --tui forces it. A diff run is always headless: the comparison
+// is a report, not a session. An SBOM run is headless too: it exports a
+// document. A --fix run is headless: it prints commands, not a session. A
+// --vex run is headless: it exports an OpenVEX document.
 func UseTUI(opts Options, stdoutTTY bool) bool {
-	return !opts.JSONOut && !opts.SARIFOut && opts.SBOM == "" && !opts.Fix && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
+	return !opts.JSONOut && !opts.SARIFOut && opts.SBOM == "" && !opts.Fix && !opts.VEX && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
 }
 
 // Execute performs the full scan, reporting progress through emit (a nil

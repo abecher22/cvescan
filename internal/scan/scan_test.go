@@ -489,6 +489,12 @@ func TestUseTUI(t *testing.T) {
 	if UseTUI(Options{Fix: true, TUI: true}, false) {
 		t.Fatal("--fix disables TUI even when --tui forces it")
 	}
+	if UseTUI(Options{VEX: true}, true) {
+		t.Fatal("--vex disables TUI")
+	}
+	if UseTUI(Options{VEX: true, TUI: true}, false) {
+		t.Fatal("--vex disables TUI even when --tui forces it")
+	}
 	if UseTUI(Options{NoTUI: true}, true) {
 		t.Fatal("--no-tui disables TUI")
 	}

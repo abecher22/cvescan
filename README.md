@@ -213,6 +213,7 @@ is piped) it falls back to a per-app progress list.
 | `--sarif` | off | Print results as SARIF 2.1.0 instead of a table (mutually exclusive with `--json`) |
 | `--fix` | off | Print the upgrade commands for the findings and exit (mutually exclusive with the other outputs — see [Upgrade commands](#upgrade-commands)) |
 | `--sbom` | — | Export the installed-software inventory as an SBOM: `spdx` or `cyclonedx` (mutually exclusive with the other outputs — see [SBOM export](#sbom-export)) |
+| `--vex` | off | Export the findings as an OpenVEX document (mutually exclusive with the other outputs — see [VEX export and import](#vex-export-and-import)) |
 | `--apps` | all | Comma-separated terms; only scan apps whose name contains one |
 | `--all` | off | Include everything, not just the user-facing applications |
 | `--no-os` | off | Skip the built-in OS target (macOS, Linux kernel) |
@@ -236,6 +237,7 @@ is piped) it falls back to a per-app progress list.
 | `--ack` | — | Acknowledge a CVE — write it to the acknowledgement list — and exit (see [Acknowledging CVEs](#acknowledging-cves)) |
 | `--unack` | — | Remove a CVE's acknowledgements from the list and exit |
 | `--list-acks` | off | Print the acknowledgement list and exit |
+| `--import-vex` | — | Import an OpenVEX document: acknowledge its `not_affected` statements and exit (see [VEX export and import](#vex-export-and-import)) |
 | `--ack-app` | — | Scope `--ack`/`--unack` to one app; the default covers every app |
 | `--ack-reason` | — | Reason recorded with `--ack` |
 | `--ack-expires` | — | Expiry for `--ack`: a date such as `2027-01-01` |
@@ -486,6 +488,41 @@ An SBOM run is always headless (like `--json` and `--sarif`), never touches
 the scan history, and makes no NVD or OSV calls — it only enumerates the
 installed software. It cannot be combined with `--json`, `--sarif`, `--load`,
 or `--diff`.
+
+## VEX export and import
+
+`--vex` writes the findings as an [OpenVEX](https://openvex.dev) document —
+the standard format for recording which products a vulnerability affects, and
+why or why not. cvescan does not make exploitability decisions, so the
+statuses are deliberately conservative: an acknowledged finding becomes
+`not_affected` (you have already adjudicated it), and an unacknowledged one
+becomes `under_review` (a candidate match with version evidence, not a
+confirmed exploitable).
+
+```sh
+# Write the findings as a VEX document
+./bin/cvescan --vex > findings.vex.json
+```
+
+Each statement identifies its product by a
+[Package URL](https://github.com/package-url/purl-spec) when a package
+manager installed the software (`pkg:brew/…`, `pkg:golang/…`, `pkg:deb/…`)
+and by a `cvescan:app/<name>` identifier otherwise.
+
+A VEX run is headless like `--json` and `--sarif`, and unlike an SBOM run it
+is a scan-result format: it works on a fresh scan and on a `--load` replay
+alike. It cannot be combined with `--json`, `--sarif`, `--fix`, or `--sbom`.
+
+`--import-vex` closes the loop: it acknowledges the document's
+`not_affected` statements, writing each one to the acknowledgement list, and
+then acts on the list and exits — it never scans. Statements with any other
+status are left alone, because they are not adjudications.
+
+```sh
+# Acknowledge the not_affected statements of a reviewed document
+./bin/cvescan --import-vex findings.vex.json
+cvescan: imported 3 acknowledgements from findings.vex.json
+```
 
 ## NVD API key (recommended)
 

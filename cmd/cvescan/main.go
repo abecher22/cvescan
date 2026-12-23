@@ -98,7 +98,7 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if f.cleanCache {
 		return cleanCacheRun(stdout)
 	}
-	if f.ackCVE != "" || f.unackCVE != "" || f.listAcks ||
+	if f.ackCVE != "" || f.unackCVE != "" || f.listAcks || f.importVEX != "" ||
 		f.ackApp != "" || f.ackReason != "" || f.ackExpires != "" {
 		return ackRun(f, stdout, stderr)
 	}
@@ -138,6 +138,7 @@ type flags struct {
 	ackApp     string
 	ackReason  string
 	ackExpires string
+	importVEX  string
 }
 
 // parseFlags parses the command line into a flags value. It uses a local
@@ -165,6 +166,7 @@ func newFlagSet(f *flags, stderr io.Writer) *flag.FlagSet {
 	fs.BoolVar(&f.opts.SARIFOut, "sarif", false, "print results as SARIF 2.1.0 (for code scanning platforms)")
 	fs.BoolVar(&f.opts.Fix, "fix", false, "print the upgrade commands for the findings and exit (nothing is executed)")
 	fs.StringVar(&f.opts.SBOM, "sbom", "", "export the installed-software inventory as an SBOM (spdx, cyclonedx)")
+	fs.BoolVar(&f.opts.VEX, "vex", false, "export the findings as an OpenVEX document")
 	fs.BoolVar(&f.opts.Refresh, "refresh", false, "ignore cached NVD responses and re-fetch")
 	fs.BoolVar(&f.opts.All, "all", false, "include everything, not just the user-facing applications")
 	fs.BoolVar(&f.opts.NoOS, "no-os", false, "skip the built-in OS target (macOS, Linux kernel)")
@@ -191,6 +193,7 @@ func newFlagSet(f *flags, stderr io.Writer) *flag.FlagSet {
 	fs.StringVar(&f.ackApp, "ack-app", "", "scope --ack/--unack to one app; the default covers every app")
 	fs.StringVar(&f.ackReason, "ack-reason", "", "reason recorded with --ack")
 	fs.StringVar(&f.ackExpires, "ack-expires", "", "expiry for --ack: a date such as 2027-01-01")
+	fs.StringVar(&f.importVEX, "import-vex", "", "import an OpenVEX document: acknowledge its not_affected statements and exit")
 	return fs
 }
 
@@ -405,23 +408,27 @@ func cleanCacheRun(stdout io.Writer) int {
 	return 0
 }
 
-// ackRun handles the acknowledgement-list operations — --ack, --unack, and
-// --list-acks. Each acts on the list and exits; none of them scans. The
-// operations are mutually exclusive, and the modifiers belong to --ack or
-// --unack.
+// ackRun handles the acknowledgement-list operations — --ack, --unack,
+// --list-acks, and --import-vex. Each acts on the list and exits; none of
+// them scans. The operations are mutually exclusive, and the modifiers
+// belong to --ack or --unack.
 func ackRun(f *flags, stdout, stderr io.Writer) int {
 	ops := 0
-	for _, on := range []bool{f.ackCVE != "", f.unackCVE != "", f.listAcks} {
+	for _, on := range []bool{f.ackCVE != "", f.unackCVE != "", f.listAcks, f.importVEX != ""} {
 		if on {
 			ops++
 		}
 	}
 	if ops > 1 {
-		fmt.Fprintln(stderr, "cvescan: choose one of --ack, --unack, or --list-acks, not more")
+		fmt.Fprintln(stderr, "cvescan: choose one of --ack, --unack, --list-acks, or --import-vex, not more")
 		return 1
 	}
 	if ops == 0 {
 		fmt.Fprintln(stderr, "cvescan: --ack-app, --ack-reason, and --ack-expires need --ack or --unack")
+		return 1
+	}
+	if f.importVEX != "" && (f.ackApp != "" || f.ackReason != "" || f.ackExpires != "") {
+		fmt.Fprintln(stderr, "cvescan: --ack-app, --ack-reason, and --ack-expires belong to --ack and --unack, not --import-vex")
 		return 1
 	}
 	switch {
@@ -429,6 +436,8 @@ func ackRun(f *flags, stdout, stderr io.Writer) int {
 		return listAcksRun(stdout, stderr)
 	case f.ackCVE != "":
 		return ackAddRun(f, stdout, stderr)
+	case f.importVEX != "":
+		return ackImportVEXRun(f, stdout, stderr)
 	default:
 		return ackRemoveRun(f, stdout, stderr)
 	}
@@ -489,6 +498,46 @@ func ackRemoveRun(f *flags, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// ackImportVEXRun imports an OpenVEX document: every not_affected
+// statement becomes an acknowledgement for the app its product names, and
+// the run exits. Statements with any other status are not adjudications
+// and are skipped, so the import round-trips the --vex export: exported
+// not_affected statements come back as acks.
+func ackImportVEXRun(f *flags, stdout, stderr io.Writer) int {
+	statements, err := report.ReadVEXFile(f.importVEX)
+	if err != nil {
+		fmt.Fprintln(stderr, "cvescan:", err)
+		return 1
+	}
+	imported := 0
+	for _, s := range statements {
+		if s.Status != "not_affected" {
+			continue
+		}
+		reason := s.ActionStatement
+		if reason == "" {
+			reason = "imported from VEX"
+		}
+		for _, product := range s.Products {
+			app := report.VEXApp(product)
+			if app == "" {
+				continue
+			}
+			if _, err := ack.Add(ack.Entry{CVE: s.CVEID, App: app, Reason: reason}); err != nil {
+				fmt.Fprintln(stderr, "cvescan:", err)
+				return 1
+			}
+			imported++
+		}
+	}
+	if imported == 0 {
+		fmt.Fprintf(stdout, "cvescan: no not_affected statements to import from %s\n", f.importVEX)
+		return 0
+	}
+	fmt.Fprintf(stdout, "cvescan: imported %d acknowledgements from %s\n", imported, f.importVEX)
+	return 0
+}
+
 // listAcksRun prints the acknowledgement list: the file's location and one
 // line per entry, expired ones marked. An empty or missing list is not an
 // error: the run says so.
@@ -536,9 +585,9 @@ func listAcksRun(stdout, stderr io.Writer) int {
 }
 
 // validateOptions rejects option combinations and values the run cannot
-// honor: an unknown --fail-on band, --json with --sarif, an --sbom combined
-// with another output or a saved-result replay, an unknown SBOM format, and a
-// negative --workers.
+// honor: an unknown --fail-on band, --json with --sarif, --vex combined with
+// another output format, an --sbom combined with another output or a
+// saved-result replay, an unknown SBOM format, and a negative --workers.
 func validateOptions(opts scan.Options) error {
 	if err := validateFailOn(opts.FailOn); err != nil {
 		return err
@@ -548,6 +597,9 @@ func validateOptions(opts scan.Options) error {
 	}
 	if opts.Fix && (opts.JSONOut || opts.SARIFOut || opts.SBOM != "" || opts.Diff != "") {
 		return errors.New("choose one of --fix, --json, --sarif, --sbom, or --diff, not more")
+	}
+	if opts.VEX && (opts.JSONOut || opts.SARIFOut || opts.Fix || opts.SBOM != "") {
+		return errors.New("choose one of --vex, --json, --sarif, --fix, or --sbom, not more")
 	}
 	if opts.SBOM != "" {
 		if err := validateSBOM(opts); err != nil {
@@ -596,8 +648,8 @@ func saveHistory(result *report.Result, store *history.Store, noHistory, verbose
 }
 
 // writeResult prints the result in the format the flags ask for: SARIF
-// (--sarif), JSON (--json), the upgrade commands (--fix), or the plain
-// table.
+// (--sarif), JSON (--json), the upgrade commands (--fix), the OpenVEX
+// document (--vex), or the plain table.
 func writeResult(result *report.Result, opts scan.Options, w io.Writer) error {
 	switch {
 	case opts.SARIFOut:
@@ -606,6 +658,8 @@ func writeResult(result *report.Result, opts scan.Options, w io.Writer) error {
 		return report.WriteJSON(w, result, opts.Verbose)
 	case opts.Fix:
 		return remediate.WriteFix(w, result)
+	case opts.VEX:
+		return report.WriteVEX(w, result)
 	default:
 		report.WriteTable(w, result, opts.Verbose)
 		return nil

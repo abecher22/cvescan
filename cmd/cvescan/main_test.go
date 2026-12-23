@@ -179,6 +179,35 @@ func TestValidateOptionsSBOM(t *testing.T) {
 	}
 }
 
+func TestValidateOptionsVEX(t *testing.T) {
+	// --vex is valid on its own.
+	if err := validateOptions(scan.Options{VEX: true}); err != nil {
+		t.Errorf("validateOptions(vex) = %v, want nil", err)
+	}
+	// --vex cannot be combined with another output format.
+	for _, opts := range []scan.Options{
+		{VEX: true, JSONOut: true},
+		{VEX: true, SARIFOut: true},
+		{VEX: true, Fix: true},
+		{VEX: true, SBOM: "spdx"},
+	} {
+		if err := validateOptions(opts); err == nil || !strings.Contains(err.Error(), "--vex") {
+			t.Errorf("validateOptions(%+v) = %v, want a --vex error", opts, err)
+		}
+	}
+	// Unlike --sbom, --vex is a scan-result format, so it may replay a
+	// saved result or compare against a baseline.
+	if err := validateOptions(scan.Options{VEX: true, Load: "saved.json"}); err != nil {
+		t.Errorf("validateOptions(vex+load) = %v, want nil", err)
+	}
+	if err := validateOptions(scan.Options{VEX: true, Diff: "baseline.json"}); err != nil {
+		t.Errorf("validateOptions(vex+diff) = %v, want nil", err)
+	}
+	if err := validateOptions(scan.Options{VEX: true, FailOn: "high"}); err != nil {
+		t.Errorf("validateOptions(vex+fail-on) = %v, want nil", err)
+	}
+}
+
 func TestFailOnExit(t *testing.T) {
 	high := &report.Result{Findings: []report.Finding{finding("Safari", "CVE-1", "HIGH", 7.5)}}
 	low := &report.Result{Findings: []report.Finding{finding("Safari", "CVE-2", "LOW", 3.0)}}
@@ -254,6 +283,14 @@ func TestWriteResultRoutesFormat(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "brew upgrade openssl@3") {
 		t.Errorf("--fix output missing the upgrade command:\n%s", buf.String())
+	}
+
+	buf.Reset()
+	if err := writeResult(result, scan.Options{VEX: true}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "openvex.dev") || !strings.Contains(buf.String(), "CVE-1") {
+		t.Errorf("VEX output missing expected content:\n%s", buf.String())
 	}
 
 	buf.Reset()
@@ -335,6 +372,48 @@ func TestRunMainSBOM(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "CycloneDX") {
 		t.Errorf("stdout missing CycloneDX content:\n%s", stdout.String())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// --vex export
+// ---------------------------------------------------------------------------
+
+func TestRunVEXExport(t *testing.T) {
+	headless(t)
+	stubScan(t, &report.Result{
+		ScanTime: time.Now(),
+		Findings: []report.Finding{finding("Safari", "CVE-1", "HIGH", 7.5)},
+	}, nil)
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), scan.Options{VEX: true}, false, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "openvex.dev") || !strings.Contains(out, "CVE-1") {
+		t.Errorf("VEX output missing expected content:\n%s", out)
+	}
+	// An unacked finding is exported as under_review.
+	if !strings.Contains(out, "under_review") {
+		t.Errorf("VEX output missing under_review status:\n%s", out)
+	}
+}
+
+func TestRunVEXLoadReplay(t *testing.T) {
+	headless(t)
+	saved := &report.Result{
+		ScanTime: time.Now(),
+		Findings: []report.Finding{finding("Safari", "CVE-9", "HIGH", 7.5)},
+	}
+	path := filepath.Join(t.TempDir(), "saved.json")
+	writeJSONFile(t, path, saved)
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), scan.Options{VEX: true, Load: path}, false, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "openvex.dev") || !strings.Contains(out, "CVE-9") {
+		t.Errorf("VEX replay output missing expected content:\n%s", out)
 	}
 }
 
@@ -1163,10 +1242,12 @@ func TestRunMainAckCombinations(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"ack and unack", []string{"--ack", "CVE-1", "--unack", "CVE-2"}, "choose one of --ack, --unack, or --list-acks"},
-		{"ack and list", []string{"--ack", "CVE-1", "--list-acks"}, "choose one of --ack, --unack, or --list-acks"},
+		{"ack and unack", []string{"--ack", "CVE-1", "--unack", "CVE-2"}, "choose one of --ack, --unack, --list-acks, or --import-vex"},
+		{"ack and list", []string{"--ack", "CVE-1", "--list-acks"}, "choose one of --ack, --unack, --list-acks, or --import-vex"},
+		{"import-vex and ack", []string{"--import-vex", "doc.json", "--ack", "CVE-1"}, "choose one of --ack, --unack, --list-acks, or --import-vex"},
 		{"modifier alone", []string{"--ack-reason", "orphan"}, "--ack-app, --ack-reason, and --ack-expires need --ack or --unack"},
 		{"app alone", []string{"--ack-app", "Log4j"}, "--ack-app, --ack-reason, and --ack-expires need --ack or --unack"},
+		{"import-vex with modifier", []string{"--import-vex", "doc.json", "--ack-reason", "orphan"}, "--ack-app, --ack-reason, and --ack-expires belong to --ack and --unack, not --import-vex"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1179,5 +1260,76 @@ func TestRunMainAckCombinations(t *testing.T) {
 				t.Errorf("stderr = %q, want %q", stderr.String(), c.want)
 			}
 		})
+	}
+}
+
+func TestRunMainImportVEX(t *testing.T) {
+	ackHome(t)
+	noScan(t)
+	doc := `{
+  "@context": "https://openvex.dev/docs/v2.1.0",
+  "@type": "OpenVEX",
+  "author": "cvescan",
+  "timestamp": "2026-01-02T03:04:05Z",
+  "statements": [
+    {
+      "vulnerability": {"@id": "CVE-2021-44228", "name": ["CVE-2021-44228"]},
+      "products": [{"@id": "cvescan:app/Safari"}],
+      "status": "not_affected",
+      "impactStatement": {"lastEvaluated": "2026-01-02T03:04:05Z", "state": "not_affected", "action_statement": "reviewed and dismissed"}
+    },
+    {
+      "vulnerability": {"@id": "CVE-2023-0001"},
+      "products": [{"@id": "pkg:brew/homebrew/openssl@3@3.5.1"}],
+      "status": "not_affected"
+    },
+    {
+      "vulnerability": {"@id": "CVE-9999-00001"},
+      "products": [{"@id": "cvescan:app/WezTerm"}],
+      "status": "under_review"
+    }
+  ]
+}`
+	path := filepath.Join(t.TempDir(), "statements.vex.json")
+	if err := os.WriteFile(path, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{"--import-vex", path}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0\nstderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "imported 2 acknowledgements") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	// The two not_affected statements became acks; the under_review one
+	// was skipped. The list sorts by CVE, then app.
+	entries, err := ack.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries = %+v, want the two not_affected statements", entries)
+	}
+	if entries[0].CVE != "CVE-2021-44228" || entries[0].App != "Safari" ||
+		entries[0].Reason != "reviewed and dismissed" || entries[0].Acknowledged == "" {
+		t.Fatalf("first entry = %+v", entries[0])
+	}
+	if entries[1].CVE != "CVE-2023-0001" || entries[1].App != "openssl@3" ||
+		entries[1].Reason != "imported from VEX" {
+		t.Fatalf("second entry = %+v", entries[1])
+	}
+}
+
+func TestRunMainImportVEXMissingFile(t *testing.T) {
+	ackHome(t)
+	noScan(t)
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{"--import-vex", filepath.Join(t.TempDir(), "missing.json")}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "cvescan:") || !strings.Contains(stderr.String(), "missing.json") {
+		t.Fatalf("stderr = %q", stderr.String())
 	}
 }

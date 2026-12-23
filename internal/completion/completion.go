@@ -32,6 +32,8 @@ var Flags = []Flag{
 	{Name: "sarif", Desc: "print results as SARIF 2.1.0"},
 	{Name: "fix", Desc: "print the upgrade commands for the findings and exit"},
 	{Name: "sbom", Desc: "export the installed-software inventory as an SBOM", Values: []string{"spdx", "cyclonedx"}},
+	{Name: "vex", Desc: "export the findings as an OpenVEX document"},
+	{Name: "import-vex", Desc: "import an OpenVEX document: acknowledge its not_affected statements and exit"},
 	{Name: "refresh", Desc: "ignore cached NVD responses and re-fetch"},
 	{Name: "all", Desc: "include everything, not just user-facing applications"},
 	{Name: "no-os", Desc: "skip the built-in OS target"},
