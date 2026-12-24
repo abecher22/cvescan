@@ -288,18 +288,23 @@ func TestSarifReportsScanErrorsAsNotifications(t *testing.T) {
 	}
 	var doc struct {
 		Runs []struct {
-			Notifications []struct {
-				Level   string `json:"level"`
-				Message struct {
-					Text string `json:"text"`
-				} `json:"message"`
-			} `json:"notifications"`
+			Invocations []struct {
+				ToolExecutionNotifications []struct {
+					Level   string `json:"level"`
+					Message struct {
+						Text string `json:"text"`
+					} `json:"message"`
+				} `json:"toolExecutionNotifications"`
+			} `json:"invocations"`
 		} `json:"runs"`
 	}
 	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	notes := doc.Runs[0].Notifications
+	if len(doc.Runs[0].Invocations) != 1 {
+		t.Fatalf("invocations = %+v, want one invocation", doc.Runs[0].Invocations)
+	}
+	notes := doc.Runs[0].Invocations[0].ToolExecutionNotifications
 	if len(notes) != 2 {
 		t.Fatalf("notifications = %+v, want 2", notes)
 	}
@@ -318,8 +323,8 @@ func TestSarifReportsScanErrorsAsNotifications(t *testing.T) {
 
 func TestWriteSARIFFiltersAcknowledged(t *testing.T) {
 	// An acknowledged finding is not reported to the platform — it would
-	// keep the alert open forever — and a run-level notification carries
-	// the exclusion's count.
+	// keep the alert open forever — and an invocation execution notification
+	// carries the exclusion's count.
 	r := &Result{Findings: []Finding{
 		sarifFinding("Safari", "26.1", "CVE-1", "CRITICAL", 9.8),
 		sarifFinding("Chrome", "131", "CVE-2", "HIGH", 8.8),
@@ -344,12 +349,14 @@ func TestWriteSARIFFiltersAcknowledged(t *testing.T) {
 			Results []struct {
 				RuleID string `json:"ruleId"`
 			} `json:"results"`
-			Notifications []struct {
-				Level   string `json:"level"`
-				Message struct {
-					Text string `json:"text"`
-				} `json:"message"`
-			} `json:"notifications"`
+			Invocations []struct {
+				ToolExecutionNotifications []struct {
+					Level   string `json:"level"`
+					Message struct {
+						Text string `json:"text"`
+					} `json:"message"`
+				} `json:"toolExecutionNotifications"`
+			} `json:"invocations"`
 		} `json:"runs"`
 	}
 	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
@@ -362,10 +369,14 @@ func TestWriteSARIFFiltersAcknowledged(t *testing.T) {
 	if len(run.Tool.Driver.Rules) != 1 || run.Tool.Driver.Rules[0].ID != "CVE-1" {
 		t.Fatalf("rules = %+v, want the CVE-1 rule only", run.Tool.Driver.Rules)
 	}
-	if len(run.Notifications) != 1 {
-		t.Fatalf("notifications = %+v, want one", run.Notifications)
+	if len(run.Invocations) != 1 {
+		t.Fatalf("invocations = %+v, want one invocation", run.Invocations)
 	}
-	n := run.Notifications[0]
+	notes := run.Invocations[0].ToolExecutionNotifications
+	if len(notes) != 1 {
+		t.Fatalf("notifications = %+v, want one", notes)
+	}
+	n := notes[0]
 	if n.Level != "note" || !strings.Contains(n.Message.Text, "1 finding acknowledged") {
 		t.Fatalf("notification = %+v, want the acknowledged count", n)
 	}

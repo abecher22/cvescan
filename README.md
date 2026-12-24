@@ -436,10 +436,10 @@ mirrors the severity band: CRITICAL and HIGH are `error`s, MEDIUM a
 Each result also carries a `partialFingerprints` value — a stable hash of
 the CVE, the app, and its version — so code scanning platforms dedupe
 findings across uploads instead of re-reporting everything as new. Scan
-targets that failed to scan ride along as run-level `notifications`, so an
-incomplete scan is visible to the platform too. Acknowledged findings are
-not reported — a platform would keep them open as alerts forever — and a
-run-level `notification` carries the exclusion's count.
+targets that failed to scan ride along as invocation execution notifications,
+so an incomplete scan is visible to the platform too. Acknowledged findings
+are not reported — a platform would keep them open as alerts forever — and an
+execution notification carries the exclusion's count.
 
 ```sh
 # Scan and upload to GitHub code scanning

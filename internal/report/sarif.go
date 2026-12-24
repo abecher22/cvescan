@@ -14,7 +14,7 @@ import (
 )
 
 // sarifSchema is the SARIF 2.1.0 schema every consumer validates against.
-const sarifSchema = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json"
+const sarifSchema = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json"
 
 // WriteSARIF prints the result as a SARIF 2.1.0 document — the format code
 // scanning platforms (GitHub's, for one) ingest. Each CVE becomes a rule;
@@ -22,10 +22,10 @@ const sarifSchema = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/mast
 // the security-severity property platforms sort and filter by, and a stable
 // fingerprint platforms dedupe across uploads with. Findings without a CVE
 // ID (an OSV record with no CVE alias) keep their own ID as the rule. Scan
-// targets that failed to scan are reported as run-level notifications, so
-// an incomplete scan is visible to the platform too. Acknowledged findings
-// are not reported — a platform would keep them open as alerts — and a
-// run-level notification carries the exclusion's count.
+// targets that failed to scan are reported as invocation execution
+// notifications, so an incomplete scan is visible to the platform too.
+// Acknowledged findings are not reported — a platform would keep them open
+// as alerts — and an execution notification carries the exclusion's count.
 func WriteSARIF(w io.Writer, r *Result) error {
 	doc := sarifDocument{
 		Schema:  sarifSchema,
@@ -46,7 +46,7 @@ func WriteSARIF(w io.Writer, r *Result) error {
 		if f.Acknowledged {
 			// An acknowledged finding is decided on this machine:
 			// it is not reported to the platform, which would keep
-			// it open as an alert. The run-level notification below
+			// it open as an alert. The execution notification below
 			// keeps the exclusion visible.
 			acked++
 			continue
@@ -57,12 +57,16 @@ func WriteSARIF(w io.Writer, r *Result) error {
 		}
 		run.Results = append(run.Results, sarifResultFor(f))
 	}
+	// Run-level notes live on the invocation, not the run: SARIF 2.1.0 has
+	// no run-level "notifications" property, and a platform rejects the
+	// whole document over one it does not recognize.
+	notifications := []sarifNotification{}
 	if acked > 0 {
 		noun := "findings"
 		if acked == 1 {
 			noun = "finding"
 		}
-		run.Notifications = append(run.Notifications, sarifNotification{
+		notifications = append(notifications, sarifNotification{
 			Level:   "note",
 			Message: sarifMessage{Text: fmt.Sprintf("%d %s acknowledged and not reported", acked, noun)},
 		})
@@ -72,10 +76,15 @@ func WriteSARIF(w io.Writer, r *Result) error {
 		if e.Version != "" {
 			target += " " + e.Version
 		}
-		run.Notifications = append(run.Notifications, sarifNotification{
+		notifications = append(notifications, sarifNotification{
 			Level:   "warning",
 			Message: sarifMessage{Text: fmt.Sprintf("%s could not be scanned: %s", target, e.Error)},
 		})
+	}
+	if len(notifications) > 0 {
+		run.Invocations = []sarifInvocation{{
+			ToolExecutionNotifications: notifications,
+		}}
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -190,9 +199,9 @@ type sarifDocument struct {
 }
 
 type sarifRun struct {
-	Tool          sarifTool           `json:"tool"`
-	Results       []sarifResult       `json:"results"`
-	Notifications []sarifNotification `json:"notifications,omitempty"`
+	Tool        sarifTool         `json:"tool"`
+	Results     []sarifResult     `json:"results"`
+	Invocations []sarifInvocation `json:"invocations,omitempty"`
 }
 
 type sarifTool struct {
@@ -225,8 +234,16 @@ type sarifResult struct {
 	Properties map[string]any `json:"properties,omitempty"`
 }
 
-// sarifNotification is a run-level note: cvescan uses it to report the scan
-// targets it could not scan.
+// sarifInvocation records one execution of the tool. SARIF hangs the
+// run-level notes a scanner wants to surface — here, the targets it could
+// not scan and the findings it excluded — off the invocation's execution
+// notifications.
+type sarifInvocation struct {
+	ToolExecutionNotifications []sarifNotification `json:"toolExecutionNotifications,omitempty"`
+}
+
+// sarifNotification is a tool-execution note: cvescan uses it to report the
+// scan targets it could not scan and the findings it excluded.
 type sarifNotification struct {
 	Level   string       `json:"level"`
 	Message sarifMessage `json:"message"`
