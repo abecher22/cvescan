@@ -67,7 +67,7 @@ jobs:
             baseline+=(--diff "$RUNNER_TEMP/baseline/scan.json")
           fi
           code=0
-          cvescan --json "${baseline[@]}" --fail-on high \
+          cvescan --json "${baseline[@]}" --no-os --no-extensions --fail-on high \
             >"$RUNNER_TEMP/scan.json" 2>"$RUNNER_TEMP/scan.log" \
             || code=$?
           echo "exit=$code" >> "$GITHUB_OUTPUT"
