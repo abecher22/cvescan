@@ -60,6 +60,21 @@ type Lookup struct {
 	EPSSErr error
 }
 
+// KEVEntry is one vulnerability in the CISA Known Exploited Vulnerabilities
+// catalog. The triage pass matches catalog entries against the inventory by
+// name, so the fields that identify the affected software matter most.
+type KEVEntry struct {
+	CVEID          string
+	VendorProject  string
+	Product        string
+	VulnName       string
+	Description    string
+	RequiredAction string
+	DateAdded      string
+	DueDate        string
+	RansomwareUse  string
+}
+
 // Client fetches the KEV catalog and EPSS scores, caching both on disk so
 // repeat scans need no requests.
 type Client struct {
@@ -129,26 +144,58 @@ func (c *Client) Lookup(ctx context.Context, cveIDs []string) Lookup {
 	return out
 }
 
-// kev fetches the CISA KEV catalog and maps each catalogued CVE ID to its
-// remediation due date.
-func (c *Client) kev(ctx context.Context) (map[string]string, error) {
+// Catalog fetches the full CISA KEV catalog. The response is cached like
+// every other fetch, so the triage pass and the enrichment step share a
+// single request per day.
+func (c *Client) Catalog(ctx context.Context) ([]KEVEntry, error) {
 	body, err := c.get(ctx, c.kevURL)
 	if err != nil {
 		return nil, err
 	}
 	var catalog struct {
 		Vulnerabilities []struct {
-			CVEID   string `json:"cveID"`
-			DueDate string `json:"dueDate"`
+			CVEID          string `json:"cveID"`
+			VendorProject  string `json:"vendorProject"`
+			Product        string `json:"product"`
+			VulnName       string `json:"vulnerabilityName"`
+			Description    string `json:"shortDescription"`
+			RequiredAction string `json:"requiredAction"`
+			DateAdded      string `json:"dateAdded"`
+			DueDate        string `json:"dueDate"`
+			RansomwareUse  string `json:"knownRansomwareCampaignUse"`
 		} `json:"vulnerabilities"`
 	}
 	if err := json.Unmarshal(body, &catalog); err != nil {
 		return nil, fmt.Errorf("decoding the KEV catalog: %w", err)
 	}
-	dues := make(map[string]string, len(catalog.Vulnerabilities))
+	entries := make([]KEVEntry, 0, len(catalog.Vulnerabilities))
 	for _, v := range catalog.Vulnerabilities {
-		if v.CVEID != "" {
-			dues[v.CVEID] = v.DueDate
+		entries = append(entries, KEVEntry{
+			CVEID:          v.CVEID,
+			VendorProject:  v.VendorProject,
+			Product:        v.Product,
+			VulnName:       v.VulnName,
+			Description:    v.Description,
+			RequiredAction: v.RequiredAction,
+			DateAdded:      v.DateAdded,
+			DueDate:        v.DueDate,
+			RansomwareUse:  v.RansomwareUse,
+		})
+	}
+	return entries, nil
+}
+
+// kev fetches the CISA KEV catalog and maps each catalogued CVE ID to its
+// remediation due date.
+func (c *Client) kev(ctx context.Context) (map[string]string, error) {
+	entries, err := c.Catalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dues := make(map[string]string, len(entries))
+	for _, e := range entries {
+		if e.CVEID != "" {
+			dues[e.CVEID] = e.DueDate
 		}
 	}
 	return dues, nil

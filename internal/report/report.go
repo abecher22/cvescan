@@ -51,6 +51,12 @@ type Finding struct {
 	// KEVDueDate is the catalog's remediation due date for the CVE
 	// (YYYY-MM-DD); empty when the CVE is not in the catalog.
 	KEVDueDate string `json:"kevDueDate,omitempty"`
+	// KEVNameMatch marks a finding the scan's KEV triage pass surfaced by
+	// name match: the CVE is confirmed exploited in the wild, but the
+	// installed version was not verified against the CVE's affected range.
+	// When the full scan confirms the same CVE on the same app, its record
+	// (verified range and CVSS) replaces this one.
+	KEVNameMatch bool `json:"kevNameMatch,omitempty"`
 	// EPSS is the FIRST.org Exploit Prediction Scoring System probability
 	// (0-1) that the CVE is exploited in the wild within 30 days; 0 when
 	// no score is published.
@@ -373,8 +379,12 @@ func WriteTable(w io.Writer, r *Result, verbose bool) {
 			if f.Acknowledged {
 				acked = "  [acked]"
 			}
-			fmt.Fprintf(w, "%-8s  %5.1f  %-*s  %-*s  %-16s  %s%s\n",
-				f.Severity, f.Score, appW, f.App, verW, f.AppVersion, f.CVEID, f.AffectedRange, acked)
+			kev := ""
+			if f.InKEV {
+				kev = "  [KEV]"
+			}
+			fmt.Fprintf(w, "%-8s  %5.1f  %-*s  %-*s  %-16s  %s%s%s\n",
+				f.Severity, f.Score, appW, f.App, verW, f.AppVersion, f.CVEID, f.AffectedRange, acked, kev)
 			if f.Description != "" {
 				fmt.Fprintf(w, "          %s\n", util.TruncateWords(f.Description, 100))
 			}

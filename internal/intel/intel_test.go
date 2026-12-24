@@ -22,6 +22,26 @@ const kevFixture = `{
   ]
 }`
 
+// fullKevFixture carries every catalog field the triage pass reads.
+const fullKevFixture = `{
+  "title": "CISA Catalog of Known Exploited Vulnerabilities",
+  "catalogVersion": "2026.12.11",
+  "count": 1,
+  "vulnerabilities": [
+    {
+      "cveID": "CVE-2021-44228",
+      "vendorProject": "Apache",
+      "product": "Log4j",
+      "vulnerabilityName": "Apache Log4j2 Remote Code Execution",
+      "dateAdded": "2021-12-10",
+      "shortDescription": "Apache Log4j2 processes user-controlled input, allowing remote code execution.",
+      "requiredAction": "Apply updates per vendor instructions.",
+      "dueDate": "2026-12-25",
+      "knownRansomwareCampaignUse": "Unknown"
+    }
+  ]
+}`
+
 func epssFixture(cves ...string) string {
 	var b strings.Builder
 	b.WriteString(`{"status":"OK","data":[`)
@@ -182,5 +202,47 @@ func TestLookupUsesCache(t *testing.T) {
 	c.Lookup(context.Background(), ids)
 	if hits != first {
 		t.Fatalf("server hit %d times after the first pass, want the cache to serve the second", hits)
+	}
+}
+
+func TestCatalogParsesFullEntries(t *testing.T) {
+	// The triage pass reads the whole catalog entry, not just the CVE ID
+	// and due date; the enrichment lookup still works off the same fetch.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/kev":
+			_, _ = w.Write([]byte(fullKevFixture))
+		case "/epss":
+			_, _ = w.Write([]byte(epssFixture("CVE-2021-44228")))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv)
+	entries, err := c.Catalog(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	e := entries[0]
+	if e.CVEID != "CVE-2021-44228" || e.VendorProject != "Apache" || e.Product != "Log4j" ||
+		e.VulnName != "Apache Log4j2 Remote Code Execution" || e.DateAdded != "2021-12-10" ||
+		e.DueDate != "2026-12-25" || e.RansomwareUse != "Unknown" {
+		t.Fatalf("entry = %+v", e)
+	}
+	if e.Description == "" || e.RequiredAction == "" {
+		t.Fatalf("entry = %+v, want description and required action", e)
+	}
+
+	lookup := c.Lookup(context.Background(), []string{"CVE-2021-44228"})
+	if lookup.KEVErr != nil {
+		t.Fatal(lookup.KEVErr)
+	}
+	if enc := lookup.ByCVE["CVE-2021-44228"]; !enc.InKEV || enc.KEVDueDate != "2026-12-25" {
+		t.Fatalf("enrichment = %+v, want KEV membership with the due date", enc)
 	}
 }

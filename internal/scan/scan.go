@@ -309,6 +309,7 @@ const (
 	EvNote                         // informational note
 	EvTargetStart                  // a target is about to be scanned
 	EvTargetDone                   // a target finished
+	EvTriage                       // the KEV triage pass surfaced confirmed-exploited findings
 	EvDone                         // the whole scan finished; Result is set
 	EvError                        // the scan failed
 )
@@ -420,6 +421,10 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 			"      Results are cached in " + filepath.Join(cacheDir, "cvescan") + " for future runs."})
 	}
 
+	// KEV triage runs first: one cached catalog request name-matches the
+	// whole inventory, so confirmed-exploited software surfaces in seconds.
+	triageFindings := kevTriage(ctx, targets, opts, emit)
+
 	result := &report.Result{
 		SchemaVersion:     report.SchemaVersion,
 		ScanTime:          time.Now().UTC(),
@@ -440,12 +445,9 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		clearCheckpoint()
 	}
 
-	// Exploit intelligence: KEV membership and EPSS scores ride along on
-	// the findings. Best-effort — a source that cannot be reached leaves
-	// the findings unannotated.
-	if len(result.Findings) > 0 && ctx.Err() == nil {
-		enrichExploits(ctx, result, opts, emit)
-	}
+	// Fold the triage findings in and enrich everything with exploit
+	// intelligence — both best-effort, both before the summary is built.
+	finalizeFindings(ctx, result, triageFindings, opts, emit)
 
 	// Acknowledgements: findings the user has acknowledged on this machine
 	// are marked and drop out of the risk score, the summary, and the
@@ -841,6 +843,15 @@ func HeadlessEmitter(spin *ui.Spinner, opts Options) func(Event) {
 				spin.Line("[%d/%d] %s %s%s — %s", e.Current, e.Total, e.Name, e.Version, kind, status)
 			case !spin.Active():
 				spin.Line("[%d/%d] %s %s — %s", e.Current, e.Total, e.Name, e.Version, status)
+			}
+		case EvTriage:
+			spin.Line("note: KEV triage — %d finding(s) confirmed exploited in the wild", len(e.Findings))
+			for _, f := range e.Findings {
+				due := ""
+				if f.KEVDueDate != "" {
+					due = " (remediate by " + f.KEVDueDate + ")"
+				}
+				spin.Line("  KEV: %s %s — %s%s", f.App, f.AppVersion, f.CVEID, due)
 			}
 		}
 	}

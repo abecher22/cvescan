@@ -818,6 +818,14 @@ func (m tuiModel) handleScanEvent(e scan.Event) (tea.Model, tea.Cmd) {
 			report.SortFindings(m.findings)
 			m.rebuildRows()
 		}
+	case scan.EvTriage:
+		// The KEV triage pass surfaced confirmed-exploited findings before
+		// the full passes finished: show them now, marked, and let the
+		// full scan's richer records replace them when they arrive.
+		m.findings = append(m.findings, e.Findings...)
+		report.SortFindings(m.findings)
+		m.rebuildRows()
+		m.note = fmt.Sprintf("KEV triage — %d finding(s) confirmed exploited in the wild", len(e.Findings))
 	case scan.EvDone:
 		m.scanDone = true
 		m.result = e.Result
