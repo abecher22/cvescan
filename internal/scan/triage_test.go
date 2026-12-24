@@ -167,18 +167,20 @@ func TestKevTriageSkipsUninstallers(t *testing.T) {
 }
 
 func TestMergeTriageKeepsFullRecord(t *testing.T) {
-	// The full scan's record wins for a CVE it also confirmed — it carries
-	// the verified affected range and CVSS — and a triage finding the full
-	// scan did not confirm stands on its own.
+	// The full scan is authoritative for every target it checked: triage
+	// findings for those apps are dropped, confirmed or not. A triage
+	// finding for an app the full scan could not check stands on its own.
 	full := []report.Finding{
 		{App: "Google Chrome", CVEID: "CVE-2024-1", Severity: "HIGH", Score: 8.8},
 	}
 	triage := []report.Finding{
 		{App: "Google Chrome", CVEID: "CVE-2024-1", Severity: "NONE", KEVNameMatch: true},
 		{App: "Google Chrome", CVEID: "CVE-2024-9", Severity: "NONE", KEVNameMatch: true},
+		{App: "Firefox", CVEID: "CVE-2024-7", Severity: "NONE", KEVNameMatch: true},
 	}
+	unchecked := map[string]bool{"Google Chrome": true}
 
-	merged := mergeTriage(full, triage)
+	merged := mergeTriage(full, triage, unchecked)
 	if len(merged) != 2 {
 		t.Fatalf("merged = %+v, want 2", merged)
 	}
@@ -186,20 +188,25 @@ func TestMergeTriageKeepsFullRecord(t *testing.T) {
 		t.Fatalf("merged[0] = %+v, want the full scan's record", merged[0])
 	}
 	if merged[1].CVEID != "CVE-2024-9" || !merged[1].KEVNameMatch {
-		t.Fatalf("merged[1] = %+v, want the triage finding", merged[1])
+		t.Fatalf("merged[1] = %+v, want the triage finding for the unchecked app", merged[1])
+	}
+
+	// Nothing unchecked: every triage finding is dropped.
+	if got := mergeTriage(full, triage, nil); len(got) != 1 {
+		t.Fatalf("merged = %+v, want the full results only", got)
 	}
 
 	// No triage findings: the full results come back untouched.
-	if got := mergeTriage(full, nil); len(got) != 1 {
+	if got := mergeTriage(full, nil, unchecked); len(got) != 1 {
 		t.Fatalf("merged = %+v, want the full results only", got)
 	}
 }
 
-func TestExecuteTriageFindsAndMerges(t *testing.T) {
-	// The triage pass runs as part of every scan: a CVE the full scan also
-	// confirms keeps the full scan's richer record, and a CVE it misses
-	// (here: no CPE coverage for the product) stands as a name-matched
-	// triage finding.
+func TestExecuteDropsTriageForCheckedTargets(t *testing.T) {
+	// The triage pass runs as part of every scan, but the full scan is
+	// authoritative for every target it checks: the triage-only CVE-2024-9
+	// is dropped, and the CVE the full scan confirms keeps its richer,
+	// version-verified record.
 	stubKevCatalog(t, []intel.KEVEntry{
 		{CVEID: "CVE-2024-1", VendorProject: "Google", Product: "Chrome", DueDate: "2026-12-25"},
 		{CVEID: "CVE-2024-9", VendorProject: "Google", Product: "Chrome", DueDate: "2027-01-15"},
@@ -225,25 +232,90 @@ func TestExecuteTriageFindsAndMerges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Findings) != 2 {
-		t.Fatalf("findings = %+v, want 2", result.Findings)
+	if len(result.Findings) != 1 {
+		t.Fatalf("findings = %+v, want only the full scan's record", result.Findings)
 	}
-	for _, f := range result.Findings {
-		switch f.CVEID {
-		case "CVE-2024-1":
-			if f.Severity != "HIGH" || f.Score != 8.8 || f.KEVNameMatch {
-				t.Fatalf("CVE-2024-1 = %+v, want the full scan's record", f)
-			}
-			if !f.InKEV || f.KEVDueDate != "2026-12-25" {
-				t.Fatalf("CVE-2024-1 = %+v, want KEV enrichment", f)
-			}
-		case "CVE-2024-9":
-			if f.Severity != "NONE" || !f.KEVNameMatch || !f.InKEV ||
-				f.KEVDueDate != "2027-01-15" || f.App != "Google Chrome" || f.AppVersion != "131.0" {
-				t.Fatalf("CVE-2024-9 = %+v, want the triage record", f)
-			}
-		default:
-			t.Fatalf("unexpected finding %+v", f)
-		}
+	f := result.Findings[0]
+	if f.CVEID != "CVE-2024-1" || f.Severity != "HIGH" || f.Score != 8.8 || f.KEVNameMatch {
+		t.Fatalf("finding = %+v, want the full scan's record for CVE-2024-1", f)
+	}
+	if !f.InKEV || f.KEVDueDate != "2026-12-25" {
+		t.Fatalf("finding = %+v, want KEV enrichment", f)
+	}
+}
+
+func TestExecuteTriageSurvivesForSkippedTarget(t *testing.T) {
+	// A target the full scan skips has no version-verified record, so the
+	// triage finding stands on its own: name-matched, flagged, and enriched
+	// with KEV membership and the remediation due date.
+	stubKevCatalog(t, []intel.KEVEntry{
+		{CVEID: "CVE-2024-1", VendorProject: "Google", Product: "Chrome", DueDate: "2026-12-25"},
+	}, nil)
+	stubScanTargets(t, func(context.Context, *nvd.Client, Target, bool) (outcome, error) {
+		return outcome{skipped: true}, nil
+	})
+	stubIntel(t, intel.Lookup{ByCVE: map[string]intel.Enrichment{
+		"CVE-2024-1": {InKEV: true, KEVDueDate: "2026-12-25"},
+	}})
+
+	apps := []inventory.App{
+		{Name: "Google Chrome", Version: "131.0", Source: "homebrew"},
+	}
+	result, err := Execute(context.Background(), Options{
+		Inventory:    &inventory.Bundle{Apps: apps},
+		NoOS:         true,
+		NoExtensions: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Skipped) != 1 {
+		t.Fatalf("skipped = %v, want the target skipped", result.Skipped)
+	}
+	if len(result.Findings) != 1 {
+		t.Fatalf("findings = %+v, want the triage finding", result.Findings)
+	}
+	f := result.Findings[0]
+	if f.CVEID != "CVE-2024-1" || f.App != "Google Chrome" || f.AppVersion != "131.0" {
+		t.Fatalf("finding = %+v, want the triage record", f)
+	}
+	if f.Severity != "NONE" || !f.KEVNameMatch || !f.InKEV || f.KEVDueDate != "2026-12-25" {
+		t.Fatalf("finding = %+v, want the enriched triage record", f)
+	}
+}
+
+func TestExecuteTriageSurvivesForErroredTarget(t *testing.T) {
+	// A target whose scan errored has no version-verified record either, so
+	// its triage finding stands on its own.
+	stubKevCatalog(t, []intel.KEVEntry{
+		{CVEID: "CVE-2024-1", VendorProject: "Google", Product: "Chrome", DueDate: "2026-12-25"},
+	}, nil)
+	stubScanTargets(t, func(context.Context, *nvd.Client, Target, bool) (outcome, error) {
+		return outcome{}, errors.New("boom")
+	})
+	stubIntel(t, intel.Lookup{ByCVE: map[string]intel.Enrichment{
+		"CVE-2024-1": {InKEV: true, KEVDueDate: "2026-12-25"},
+	}})
+
+	apps := []inventory.App{
+		{Name: "Google Chrome", Version: "131.0", Source: "homebrew"},
+	}
+	result, err := Execute(context.Background(), Options{
+		Inventory:    &inventory.Bundle{Apps: apps},
+		NoOS:         true,
+		NoExtensions: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Errors) != 1 {
+		t.Fatalf("errors = %v, want the target errored", result.Errors)
+	}
+	if len(result.Findings) != 1 {
+		t.Fatalf("findings = %+v, want the triage finding", result.Findings)
+	}
+	f := result.Findings[0]
+	if f.CVEID != "CVE-2024-1" || f.Severity != "NONE" || !f.KEVNameMatch || !f.InKEV {
+		t.Fatalf("finding = %+v, want the enriched triage record", f)
 	}
 }

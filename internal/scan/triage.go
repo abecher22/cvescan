@@ -25,9 +25,11 @@ var kevCatalogFn = func(ctx context.Context, refresh bool, timeout time.Duration
 // while the full NVD and OSV passes run.
 //
 // The match is by name only: the installed version is not verified against
-// the CVE's affected range, so findings it surfaces carry KEVNameMatch. When
-// the full scan confirms the same CVE on the same app, its richer record
-// (verified affected range and CVSS) replaces the triage one.
+// the CVE's affected range, so findings it surfaces carry KEVNameMatch and
+// are provisional. The full scan is authoritative for every target it
+// checks — a triage finding for one of them is dropped, confirmed or not —
+// and a triage finding survives only for a target the full scan could not
+// check.
 //
 // Triage is best-effort: a catalog that cannot be reached is a note, and the
 // full passes proceed.
@@ -202,11 +204,13 @@ func kevFinding(t Target, e intel.KEVEntry) report.Finding {
 	}
 }
 
-// mergeTriage folds the triage findings into the full scan's results. A
-// finding the full scan also confirmed keeps the full scan's record — it
-// carries the verified affected range and CVSS — and a triage finding the
-// full scan did not confirm stands on its own.
-func mergeTriage(full, triage []report.Finding) []report.Finding {
+// mergeTriage folds the triage findings into the full scan's results. The
+// full scan is version-verified and authoritative for every target it
+// checked: a triage finding for one of them is dropped, because the CVE is
+// either confirmed — the full scan's record already stands in its place — or
+// refuted by the installed version. A triage finding for an app the full scan
+// could not check (skipped or errored) stands on its own.
+func mergeTriage(full, triage []report.Finding, unchecked map[string]bool) []report.Finding {
 	if len(triage) == 0 {
 		return full
 	}
@@ -215,6 +219,9 @@ func mergeTriage(full, triage []report.Finding) []report.Finding {
 		confirmed[f.App+"\x00"+f.CVEID] = true
 	}
 	for _, f := range triage {
+		if !unchecked[f.App] {
+			continue
+		}
 		if confirmed[f.App+"\x00"+f.CVEID] {
 			continue
 		}
@@ -224,13 +231,21 @@ func mergeTriage(full, triage []report.Finding) []report.Finding {
 }
 
 // finalizeFindings folds the triage findings into the full scan's results —
-// a finding the full scan also confirmed keeps the full scan's record,
-// which carries the verified affected range and CVSS — and then enriches
-// everything with exploit intelligence: KEV membership and EPSS scores
-// ride along on the findings. Both steps are best-effort: a source that
-// cannot be reached leaves the findings unannotated.
+// the full scan is authoritative for every target it checked, so triage
+// findings for those targets are dropped, and a triage finding survives only
+// for a target the full scan could not check — and then enriches everything
+// with exploit intelligence: KEV membership and EPSS scores ride along on the
+// findings. Both steps are best-effort: a source that cannot be reached
+// leaves the findings unannotated.
 func finalizeFindings(ctx context.Context, result *report.Result, triage []report.Finding, opts Options, emit func(Event)) {
-	result.Findings = mergeTriage(result.Findings, triage)
+	unchecked := make(map[string]bool)
+	for _, name := range result.Skipped {
+		unchecked[name] = true
+	}
+	for _, e := range result.Errors {
+		unchecked[e.App] = true
+	}
+	result.Findings = mergeTriage(result.Findings, triage, unchecked)
 	if len(result.Findings) > 0 && ctx.Err() == nil {
 		enrichExploits(ctx, result, opts, emit)
 	}

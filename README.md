@@ -146,9 +146,12 @@ name — so "Google Chrome" matches the product "Chrome", but an unrelated
 app ending in "Client" does not match TrueConf's "Client" — and
 uninstaller stubs ("Uninstall X") are not triaged. Those matches are by
 name only: the finding carries `kevNameMatch` because the installed
-version has not yet been checked against the CVE's affected range. When
-the full scan confirms the same CVE on the same app, its version-verified
-record replaces the triage one.
+version has not yet been checked against the CVE's affected range. For
+software the full scan checked, version-verified matching is
+authoritative: name-matched findings for those apps are dropped,
+confirmed or not. A triage finding survives only for software the full
+scan could not check — the CPE gaps where version-verified matching
+cannot reach.
 
 Every scan then ends by cross-referencing its findings against two public
 sources of exploit intelligence:
