@@ -37,7 +37,8 @@ jobs:
             --dir "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP"/cvescan_*_linux_amd64.tar.gz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-          cvescan --version
+          # GITHUB_PATH only applies to later steps; use the absolute path here.
+          "$RUNNER_TEMP/cvescan" --version
 
       - name: Fetch previous scan baseline
         env:
