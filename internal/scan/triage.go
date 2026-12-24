@@ -52,8 +52,12 @@ func kevTriage(ctx context.Context, targets []Target, opts Options, emit func(Ev
 // matchKEV name-matches the scan targets against the KEV catalog. A target
 // matches an entry when its name equals the entry's product, or ends with
 // the product's words on a word boundary ("Google Chrome" matches the
-// product "Chrome"; "Chromium" does not). Homebrew version tracks are
-// dropped first ("openssl@3" matches "OpenSSL").
+// product "Chrome"; "Chromium" does not) and the entry's vendor name appears
+// in the target — a single generic product word ("Client") is only as good
+// as the vendor that names it, so "Uninstall AWS VPN Client" does not match
+// TrueConf's "Client". Homebrew version tracks are dropped first
+// ("openssl@3" matches "OpenSSL"). Uninstaller stubs ("Uninstall X", "X
+// Uninstaller") remove the software rather than being it, and are skipped.
 func matchKEV(targets []Target, entries []intel.KEVEntry) []report.Finding {
 	byProduct := make(map[string][]intel.KEVEntry)
 	for _, e := range entries {
@@ -72,6 +76,9 @@ func matchKEV(targets []Target, entries []intel.KEVEntry) []report.Finding {
 
 	var findings []report.Finding
 	for _, t := range targets {
+		if isUninstallerName(normalizeKEVName(t.Name)) {
+			continue
+		}
 		names := []string{t.Name}
 		if t.QueryName != "" && t.QueryName != t.Name {
 			names = append(names, t.QueryName)
@@ -83,11 +90,19 @@ func matchKEV(targets []Target, entries []intel.KEVEntry) []report.Finding {
 				continue
 			}
 			for _, product := range products {
-				if key != product && !endsWithWords(key, product) {
+				exact := key == product
+				if !exact && !endsWithWords(key, product) {
 					continue
 				}
 				for _, e := range byProduct[product] {
 					if seen[e.CVEID] {
+						continue
+					}
+					// A suffix match needs the entry's vendor name in the
+					// target: an exact match is the product phrase itself,
+					// but a suffix landing on a generic word is only as
+					// good as the vendor that corroborates it.
+					if !exact && !vendorMentions(key, e.VendorProject) {
 						continue
 					}
 					seen[e.CVEID] = true
@@ -110,6 +125,37 @@ func endsWithWords(name, product string) bool {
 		return false
 	}
 	return strings.Join(nameWords[len(nameWords)-len(productWords):], " ") == product
+}
+
+// vendorMentions reports whether the vendor's name appears as words in the
+// (already normalized) target name: "google" mentions in "google chrome".
+// An empty vendor names nothing, so it corroborates nothing.
+func vendorMentions(target, vendor string) bool {
+	vendorWords := strings.Fields(normalizeKEVName(vendor))
+	targetWords := strings.Fields(target)
+	for _, v := range vendorWords {
+		for _, w := range targetWords {
+			if v == w {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isUninstallerName reports whether an already normalized name is an
+// uninstaller stub rather than the software: "uninstall X" or "X
+// uninstaller". The stub removes the software rather than being it, so
+// triage skips it.
+func isUninstallerName(key string) bool {
+	words := strings.Fields(key)
+	if len(words) == 0 {
+		return false
+	}
+	if words[0] == "uninstall" || words[0] == "uninstaller" {
+		return true
+	}
+	return words[len(words)-1] == "uninstaller"
 }
 
 // normalizeKEVName reduces a product or app name to the shape matching

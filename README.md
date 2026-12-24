@@ -140,11 +140,15 @@ are decided — and the tally counts them separately (`· 1 acked`).
 Every scan begins with a fast triage pass: the whole inventory is
 name-matched against the CISA KEV catalog — one cached request — so
 software with a confirmed exploited vulnerability surfaces in seconds,
-while the slower NVD and OSV passes run. Those matches are by name only:
-the finding carries `kevNameMatch` because the installed version has not
-yet been checked against the CVE's affected range. When the full scan
-confirms the same CVE on the same app, its version-verified record
-replaces the triage one.
+while the slower NVD and OSV passes run. A match is an exact product
+phrase, or a word-boundary suffix corroborated by the catalog's vendor
+name — so "Google Chrome" matches the product "Chrome", but an unrelated
+app ending in "Client" does not match TrueConf's "Client" — and
+uninstaller stubs ("Uninstall X") are not triaged. Those matches are by
+name only: the finding carries `kevNameMatch` because the installed
+version has not yet been checked against the CVE's affected range. When
+the full scan confirms the same CVE on the same app, its version-verified
+record replaces the triage one.
 
 Every scan then ends by cross-referencing its findings against two public
 sources of exploit intelligence:
