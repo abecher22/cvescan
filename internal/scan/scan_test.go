@@ -94,7 +94,6 @@ func TestOsvFindingsDedupesByCVE(t *testing.T) {
 }
 
 func TestExecuteRoutesLanguagePackagesToOSV(t *testing.T) {
-	stubKevCatalog(t, nil, nil)
 	// The application target keeps the NVD path; stub it out so the test
 	// exercises routing, not the API.
 	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, _ Target, _ bool) (outcome, error) {
@@ -140,7 +139,6 @@ func TestExecuteRoutesLanguagePackagesToOSV(t *testing.T) {
 }
 
 func TestExecuteRunsNvdAndOsvPassesConcurrently(t *testing.T) {
-	stubKevCatalog(t, nil, nil)
 	// The NVD and OSV passes hit different APIs with independent rate
 	// limiters, so they run concurrently. Stub the NVD target to wait until
 	// the OSV query has started: if the passes were sequential, the OSV query
@@ -175,7 +173,6 @@ func TestExecuteRunsNvdAndOsvPassesConcurrently(t *testing.T) {
 }
 
 func TestExecuteEnrichesExploits(t *testing.T) {
-	stubKevCatalog(t, nil, nil)
 	// Findings come back annotated with the exploit intelligence: KEV
 	// membership (with the catalog's due date) and the EPSS score.
 	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
@@ -220,7 +217,6 @@ func TestExecuteEnrichesExploits(t *testing.T) {
 }
 
 func TestExecuteEnrichFailuresAreNotes(t *testing.T) {
-	stubKevCatalog(t, nil, nil)
 	// A source that cannot be reached is a warning, not a failed run: the
 	// findings stand, unannotated.
 	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
@@ -258,7 +254,6 @@ func TestExecuteEnrichFailuresAreNotes(t *testing.T) {
 }
 
 func TestExecuteMarksAcknowledged(t *testing.T) {
-	stubKevCatalog(t, nil, nil)
 	// The acknowledgement list marks the findings it covers: the marked
 	// finding stays in the result, flagged, and the run says so.
 	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
@@ -312,7 +307,6 @@ func TestExecuteMarksAcknowledged(t *testing.T) {
 }
 
 func TestExecuteAckListFailureIsANote(t *testing.T) {
-	stubKevCatalog(t, nil, nil)
 	// A list that cannot be read is a warning, not a failed run: the
 	// findings stand, unmarked.
 	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
@@ -365,17 +359,6 @@ func stubIntel(t *testing.T, lookup intel.Lookup) {
 		return lookup
 	}
 	t.Cleanup(func() { intelLookup = old })
-}
-
-// stubKevCatalog replaces the KEV triage step with a canned catalog, so a
-// test never touches the CISA endpoint.
-func stubKevCatalog(t *testing.T, entries []intel.KEVEntry, err error) {
-	t.Helper()
-	old := kevCatalogFn
-	kevCatalogFn = func(context.Context, bool, time.Duration) ([]intel.KEVEntry, error) {
-		return entries, err
-	}
-	t.Cleanup(func() { kevCatalogFn = old })
 }
 
 func TestBuildTargetsCarriesSource(t *testing.T) {
@@ -642,7 +625,6 @@ func TestRunTargetPoolRecordsScanErrors(t *testing.T) {
 }
 
 func TestExecuteSortsSkippedDeterministically(t *testing.T) {
-	stubKevCatalog(t, nil, nil)
 	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
 		switch tg.Name {
 		case "zeta", "delta":
@@ -772,7 +754,6 @@ func TestBuildTargetsKeepsNvdPathForUnsupportedDistro(t *testing.T) {
 }
 
 func TestExecuteRoutesDistroPackagesToOSV(t *testing.T) {
-	stubKevCatalog(t, nil, nil)
 	old := detectDistro
 	detectDistro = func() string { return "Debian:12" }
 	t.Cleanup(func() { detectDistro = old })

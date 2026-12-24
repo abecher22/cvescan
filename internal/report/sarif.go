@@ -144,9 +144,6 @@ func sarifResultFor(f Finding) sarifResult {
 		if f.KEVDueDate != "" {
 			props["kevDueDate"] = f.KEVDueDate
 		}
-		if f.KEVNameMatch {
-			props["kevNameMatch"] = true
-		}
 	}
 	if f.EPSS > 0 {
 		props["epss"] = f.EPSS

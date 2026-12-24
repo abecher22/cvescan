@@ -55,24 +55,19 @@ make build   # builds ./bin/cvescan
    from `sw_vers`. Browser extensions live inside the browsers rather than
    in `/Applications`, so they are enumerated separately from the profile
    directories — see [Browser extensions](#browser-extensions).
-2. **KEV triage** — name-matches the whole inventory against the CISA
-   Known Exploited Vulnerabilities catalog — a single cached request — so
-   software with a confirmed exploited vulnerability surfaces in seconds,
-   before the slower passes finish; see
-   [Exploit intelligence](#exploit-intelligence).
-3. **CPE resolution** — maps each app name to a product in the NVD CPE
+2. **CPE resolution** — maps each app name to a product in the NVD CPE
    dictionary (e.g. `Safari` → `cpe:2.3:a:apple:safari`). Candidates are
    scored by title match, and the installed version is used to disambiguate
    products that share a name but live on different version tracks — this
    is what keeps Docker Desktop (4.x) from inheriting Docker Engine (18.x)
    CVEs. Apps with no plausible CPE are skipped and reported.
-4. **CVE fetch** — pulls every CVE that references the product via the NVD
+3. **CVE fetch** — pulls every CVE that references the product via the NVD
    API's `virtualMatchString` query, with pagination.
-5. **Local version matching** — evaluates each CVE's `cpeMatch` version
+4. **Local version matching** — evaluates each CVE's `cpeMatch` version
    ranges (`versionStartIncluding`, `versionEndExcluding`, …) against the
    version you actually have installed, so results are version-accurate
    rather than keyword noise.
-6. **Exploit intelligence** — cross-references every finding against the
+5. **Exploit intelligence** — cross-references every finding against the
    CISA Known Exploited Vulnerabilities catalog and FIRST.org's EPSS
    scores, so the report says which CVEs are confirmed exploited in the
    wild and how likely the rest are — see
@@ -137,23 +132,7 @@ are decided — and the tally counts them separately (`· 1 acked`).
 
 ## Exploit intelligence
 
-Every scan begins with a fast triage pass: the whole inventory is
-name-matched against the CISA KEV catalog — one cached request — so
-software with a confirmed exploited vulnerability surfaces in seconds,
-while the slower NVD and OSV passes run. A match is an exact product
-phrase, or a word-boundary suffix corroborated by the catalog's vendor
-name — so "Google Chrome" matches the product "Chrome", but an unrelated
-app ending in "Client" does not match TrueConf's "Client" — and
-uninstaller stubs ("Uninstall X") are not triaged. Those matches are by
-name only: the finding carries `kevNameMatch` because the installed
-version has not yet been checked against the CVE's affected range. For
-software the full scan checked, version-verified matching is
-authoritative: name-matched findings for those apps are dropped,
-confirmed or not. A triage finding survives only for software the full
-scan could not check — the CPE gaps where version-verified matching
-cannot reach.
-
-Every scan then ends by cross-referencing its findings against two public
+Every scan ends by cross-referencing its findings against two public
 sources of exploit intelligence:
 
 - **CISA KEV** — the [Known Exploited Vulnerabilities
@@ -169,11 +148,9 @@ Where they show up:
 - The TUI marks a KEV finding's CVE with a ⚡ in the table, and the detail
   pane carries an **Exploit intelligence** section (KEV membership and due
   date, EPSS score).
-- The plain-text table marks a KEV finding with `[KEV]`.
-- `--json` carries `kev`, `kevDueDate`, `kevNameMatch`, and `epss` on each
-  finding.
+- `--json` carries `kev`, `kevDueDate`, and `epss` on each finding.
 - `--sarif` carries them as result properties (`kev`, `kevDueDate`,
-  `kevNameMatch`, `epss`).
+  `epss`).
 - The AI remediation prompt includes them, so suggestions weigh confirmed
   exploitation.
 
@@ -552,9 +529,7 @@ cvescan: imported 3 acknowledgements from findings.vex.json
 Without a key the API allows **5 requests per 30 seconds**, which makes a
 first full scan slow (roughly an hour for ~200 apps; results are cached
 afterwards). With a free key the limit is **50 requests per 30 seconds**
-(~10x faster). Either way, the scan's first step — the KEV triage pass —
-reports confirmed exploited software in seconds, before the full scan
-finishes.
+(~10x faster).
 
 Request a key at <https://nvd.nist.gov/developers/request-an-api-key>, then
 either export it or drop it in the [config file](#config-file):
@@ -826,9 +801,7 @@ The main pane is the table of CVE findings, with severity color-coded
 (CRITICAL magenta, HIGH red, MEDIUM yellow, LOW blue); a finding the CISA
 catalog confirms is exploited in the wild carries a ⚡ beside its CVE, and
 an acknowledged one carries a ✓ and renders dimmed (see
-[Acknowledging CVEs](#acknowledging-cves)). The scan's first step is the
-KEV triage pass, so confirmed exploited findings appear in the table
-seconds into the run, before the full scan finishes.
+[Acknowledging CVEs](#acknowledging-cves)).
 Pressing `enter` (or `d`) on a row opens a detail pane with everything the
 scan kept about that CVE: affected app and version, affected range,
 published/modified dates, CVSS score, vector, and version, an Exploit
