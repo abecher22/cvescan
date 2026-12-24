@@ -1,0 +1,173 @@
+# Weekly scheduled scan: cvescan watches the runner's software inventory,
+# uploads SARIF to GitHub code scanning, and keeps its JSON result as an
+# artifact that becomes the next run's --diff baseline. When the diff finds
+# new CVEs, it opens (or updates) a single tracked issue. The first run has
+# no baseline: it establishes one and stays quiet. See "Scheduled scans in
+# CI" in the README.
+name: scan
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays at 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read # download the previous run's baseline artifact
+  security-events: write # upload SARIF to code scanning
+  issues: write # open/update the tracked issue
+
+env:
+  NVD_API_KEY: ${{ secrets.NVD_API_KEY }} # optional; raises NVD rate limits
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install cvescan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download --repo "$GITHUB_REPOSITORY" \
+            --pattern 'cvescan_*_linux_amd64.tar.gz' \
+            --dir "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP"/cvescan_*_linux_amd64.tar.gz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          cvescan --version
+
+      - name: Fetch previous scan baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scan.yml \
+            --status completed --limit 1 --json databaseId \
+            --jq '.[0].databaseId // empty')"
+          if [ -n "$run_id" ] &&
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+              --name cvescan-scan --dir "$RUNNER_TEMP/baseline" &&
+            jq -e . "$RUNNER_TEMP/baseline/scan.json" >/dev/null 2>&1; then
+            echo "Baseline: previous run $run_id"
+          else
+            echo "No usable baseline; this run establishes one."
+            rm -rf "$RUNNER_TEMP/baseline"
+          fi
+
+      - name: Scan
+        id: scan
+        run: |
+          set -uo pipefail
+          baseline=()
+          if [ -f "$RUNNER_TEMP/baseline/scan.json" ]; then
+            baseline+=(--diff "$RUNNER_TEMP/baseline/scan.json")
+          fi
+          code=0
+          cvescan --json "${baseline[@]}" --fail-on high \
+            >"$RUNNER_TEMP/scan.json" 2>"$RUNNER_TEMP/scan.log" \
+            || code=$?
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          {
+            echo "## cvescan scheduled scan"
+            echo
+            echo "- Exit code: $code (0 = below the gate, 1 = run failed, 2 = high-or-worse findings)"
+            if [ -f "$RUNNER_TEMP/baseline/scan.json" ]; then
+              echo "- Compared against the previous run's baseline"
+            else
+              echo "- First run on this schedule: this scan establishes the baseline"
+            fi
+            if [ -s "$RUNNER_TEMP/scan.log" ]; then
+              echo
+              echo '```'
+              tail -n 20 "$RUNNER_TEMP/scan.log"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Tolerate the expected exit codes; anything else is a real error.
+          if [ "$code" -gt 2 ]; then
+            exit "$code"
+          fi
+
+      - name: Render SARIF
+        if: steps.scan.outputs.exit == '0' || steps.scan.outputs.exit == '2'
+        run: cvescan --load last --sarif > cvescan.sarif
+
+      - name: Upload SARIF to code scanning
+        if: steps.scan.outputs.exit == '0' || steps.scan.outputs.exit == '2'
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: cvescan.sarif
+
+      - name: Upload scan artifact
+        if: steps.scan.outputs.exit == '0' || steps.scan.outputs.exit == '2'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cvescan-scan
+          path: ${{ runner.temp }}/scan.json
+          retention-days: 90
+
+      - name: Open or update the tracked issue
+        if: steps.scan.outputs.exit == '0' || steps.scan.outputs.exit == '2'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          scan="$RUNNER_TEMP/scan.json"
+          new_count="$(jq '(.diff.new // []) | length' "$scan")"
+          if [ "$new_count" -eq 0 ]; then
+            echo "No new findings since the baseline; nothing to report."
+            exit 0
+          fi
+          resolved_count="$(jq '(.diff.resolved // []) | length' "$scan")"
+          changed_count="$(jq '(.diff.changed // []) | length' "$scan")"
+          kev_count="$(jq '(.diff.kevExploited // []) | length' "$scan")"
+          exit_code="${{ steps.scan.outputs.exit }}"
+          title="cvescan: $new_count new finding(s) — $(date -u +%F)"
+          body="$RUNNER_TEMP/issue-body.md"
+          {
+            echo "The weekly scheduled scan found **$new_count new finding(s)** since the previous run."
+            echo
+            echo "| New | Resolved | Changed | KEV now exploited |"
+            echo "| --- | -------- | ------- | ----------------- |"
+            echo "| $new_count | $resolved_count | $changed_count | $kev_count |"
+            echo
+            jq -r '(.diff.new // [])[:50][] | "- `\(.cveId)` — \(.app) \(.appVersion) (\(.severity))"' "$scan"
+            if [ "$new_count" -gt 50 ]; then
+              echo
+              echo "_…and $((new_count - 50)) more; see the run's SARIF for the full list._"
+            fi
+            if [ "$kev_count" -gt 0 ]; then
+              echo
+              echo "⚠️ $kev_count finding(s) moved into CISA's Known Exploited Vulnerabilities catalog between the two scans."
+            fi
+            echo
+            echo "Gate: \`--fail-on high\` (scan exit code $exit_code)."
+            echo
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$body"
+          gh label create cvescan-scan --repo "$GITHUB_REPOSITORY" \
+            --color B60205 \
+            --description "Weekly cvescan scheduled scan findings" \
+            --force >/dev/null
+          issue="$(gh issue list --repo "$GITHUB_REPOSITORY" --label cvescan-scan \
+            --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" --repo "$GITHUB_REPOSITORY" --title "$title"
+            gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+            echo "Updated issue #$issue"
+          else
+            url="$(gh issue create --repo "$GITHUB_REPOSITORY" \
+              --title "$title" --label cvescan-scan --body-file "$body")"
+            echo "Opened $url"
+          fi
+
+      - name: Surface the scan result
+        if: always()
+        run: |
+          code="${{ steps.scan.outputs.exit }}"
+          if [ -n "$code" ] && [ "$code" != "0" ]; then
+            exit "$code"
+          fi

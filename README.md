@@ -456,6 +456,53 @@ SARIF runs are always headless (like `--json`), and `--fail-on` gates on
 the findings exactly as it does for the other outputs. `--json` and
 `--sarif` are mutually exclusive. A `--diff` comparison rides along in
 `--json` output; the SARIF document describes the current findings only.
+For a scheduled workflow that combines SARIF uploads with `--diff`
+baselines and issue tracking, see [Scheduled scans in CI](#scheduled-scans-in-ci).
+
+## Scheduled scans in CI
+
+`.github/workflows/scan.yml` turns a repository into an always-on
+watcher: every Monday at 06:00 UTC it runs `cvescan` against the runner,
+uploads the SARIF to GitHub code scanning, and keeps the JSON result as an
+artifact that becomes the next run's `--diff` baseline. When the diff finds
+new CVEs, the workflow opens — or updates — a single tracked issue. It can
+also be triggered on demand with `workflow_dispatch`.
+
+The workflow is self-contained: it installs `cvescan` from the latest
+release of the repository it lives in, so copying `scan.yml` into any
+repository is enough to watch that repository's runners. Set an optional
+`NVD_API_KEY` repository secret to lift NVD rate limits; without it the
+scan still runs, just with the unauthenticated quota.
+
+| Step | What it does |
+| --- | --- |
+| Install cvescan | Downloads the latest release tarball for `ubuntu-latest` |
+| Fetch previous scan baseline | Downloads the newest `cvescan-scan` artifact from the previous `scan.yml` run |
+| Scan | `cvescan --json [--diff <baseline>] --fail-on high`, recording the exit code |
+| Render SARIF | `cvescan --load last --sarif` re-reports the saved result — no second scan |
+| Upload SARIF | `github/codeql-action/upload-sarif@v3` feeds code scanning |
+| Upload scan artifact | Saves the JSON result with 90-day retention as next week's baseline |
+| Open or update the tracked issue | When the diff reports new findings, opens or comments on the `cvescan-scan` issue |
+| Surface the scan result | Re-exits with the scan's code so the gate still reddens the run |
+
+Notes:
+
+- The SARIF upload needs code scanning available for the repository — free
+  for public repositories, part of GitHub Advanced Security on private
+  ones.
+- A gate exit (`--fail-on high` reached, exit code 2) does not fail the
+  scan step itself: the SARIF upload and artifact still happen, and the run
+  goes red at the end via the final step. A red run is the gate doing its
+  job — high-or-worse findings stay outstanding until they are fixed,
+  acknowledged, or drop out of NVD.
+- The first scheduled run has no baseline: it establishes one and stays
+  quiet. Diffs resume the following week.
+- One tracked issue per repository: later runs with new findings update the
+  open issue (title and comment) instead of opening duplicates. Close the
+  issue to start a fresh thread.
+- The baseline is the previous run's artifact rather than a cache entry —
+  artifacts are immutable and never evicted mid-week, so a weekly schedule
+  never races for them.
 
 ## SBOM export
 
