@@ -33,6 +33,8 @@ var Flags = []Flag{
 	{Name: "fix", Desc: "print the upgrade commands for the findings and exit"},
 	{Name: "sbom", Desc: "export the installed-software inventory as an SBOM", Values: []string{"spdx", "cyclonedx"}},
 	{Name: "vex", Desc: "export the findings as an OpenVEX document"},
+	{Name: "repo", Desc: "scan a repository for pinned dependencies (repeatable)", Files: true},
+	{Name: "prod", Desc: "skip development dependencies in --repo mode"},
 	{Name: "import-vex", Desc: "import an OpenVEX document: acknowledge its not_affected statements and exit"},
 	{Name: "refresh", Desc: "ignore cached NVD responses and re-fetch"},
 	{Name: "all", Desc: "include everything, not just user-facing applications"},

@@ -97,6 +97,13 @@ type Result struct {
 	// saved result is loaded — the diff belongs to the run that computed
 	// it; --diff recomputes one.
 	Diff *Diff `json:"diff,omitempty"`
+
+	// Repos names the repository paths a --repo scan discovered
+	// dependencies in. It is empty for inventory scans.
+	Repos []string `json:"repos,omitempty"`
+	// DepsScanned is the number of dependencies a --repo scan checked
+	// against OSV.dev. It is 0 for inventory scans.
+	DepsScanned int `json:"depsScanned,omitempty"`
 }
 
 // UnmarshalJSON accepts the osVersion key and the macOSVersion key that
@@ -350,10 +357,23 @@ func WriteTable(w io.Writer, r *Result, verbose bool) {
 	if r.Acknowledged > 0 {
 		ackedSeg = fmt.Sprintf(" | %d acknowledged", r.Acknowledged)
 	}
-	fmt.Fprintf(w, "%s%d apps scanned%s | %d findings%s\n\n", osSeg, r.AppsScanned, extSeg, len(r.Findings), ackedSeg)
+	if len(r.Repos) > 0 {
+		repoNoun := "repositories"
+		if len(r.Repos) == 1 {
+			repoNoun = "repository"
+		}
+		fmt.Fprintf(w, "%d %s scanned | %d dependencies checked | %d findings%s\n\n",
+			len(r.Repos), repoNoun, r.DepsScanned, len(r.Findings), ackedSeg)
+	} else {
+		fmt.Fprintf(w, "%s%d apps scanned%s | %d findings%s\n\n", osSeg, r.AppsScanned, extSeg, len(r.Findings), ackedSeg)
+	}
 
 	if len(r.Findings) == 0 {
-		fmt.Fprintln(w, "No known CVEs matched the installed software.")
+		if len(r.Repos) > 0 {
+			fmt.Fprintln(w, "No known CVEs matched the pinned dependencies.")
+		} else {
+			fmt.Fprintln(w, "No known CVEs matched the installed software.")
+		}
 	} else {
 		appW, verW := len("APP"), len("VERSION")
 		for _, f := range r.Findings {

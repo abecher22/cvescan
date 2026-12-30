@@ -3,6 +3,8 @@ package scan
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -506,6 +508,187 @@ func TestUseTUI(t *testing.T) {
 	}
 	if UseTUI(Options{Diff: "prev.json", TUI: true}, false) {
 		t.Fatal("--diff disables TUI even when --tui forces it")
+	}
+	if UseTUI(Options{Repo: []string{"."}}, true) {
+		t.Fatal("--repo disables TUI")
+	}
+	if UseTUI(Options{Repo: []string{"."}, TUI: true}, false) {
+		t.Fatal("--repo disables TUI even when --tui forces it")
+	}
+}
+
+// stubOSVBatches replaces the batched OSV query step with a canned response
+// for the duration of the test, so a repository-scan test never touches the
+// OSV API.
+func stubOSVBatches(t *testing.T, fn func(ctx context.Context, client *osv.Client, queries []osv.PackageQuery) ([][]osv.Vuln, error)) {
+	t.Helper()
+	old := osvBatchQueryFn
+	osvBatchQueryFn = fn
+	t.Cleanup(func() { osvBatchQueryFn = old })
+}
+
+// repoFixture writes the lock files the repository-scan tests scan: an npm
+// lock with a direct and a development dependency, and a Conan lock whose
+// packages OSV cannot answer for.
+func repoFixture(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	npm := `{
+  "name": "app",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {"name": "app", "dependencies": {"lodash": "^4.17.0", "jest": "^29.0.0"}},
+    "node_modules/lodash": {"version": "4.17.21"},
+    "node_modules/jest": {"version": "29.7.0", "dev": true}
+  }
+}`
+	conan := `{
+  "version": "0.4",
+  "requires": ["zlib/1.3#abc123"]
+}`
+	for name, body := range map[string]string{"package-lock.json": npm, "conan.lock": conan} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// stubAcksEmpty keeps the acknowledgement list out of the test's way.
+func stubAcksEmpty(t *testing.T) {
+	t.Helper()
+	old := loadAcks
+	loadAcks = func() ([]ack.Entry, error) { return nil, nil }
+	t.Cleanup(func() { loadAcks = old })
+}
+
+func TestExecuteRepoScan(t *testing.T) {
+	// A repository scan discovers the pinned dependencies, checks the
+	// queryable ones against OSV.dev in one batch, and lists the Conan
+	// packages without scanning them.
+	dir := repoFixture(t)
+
+	var queried []osv.PackageQuery
+	stubOSVBatches(t, func(_ context.Context, _ *osv.Client, queries []osv.PackageQuery) ([][]osv.Vuln, error) {
+		queried = queries
+		out := make([][]osv.Vuln, len(queries))
+		for i, q := range queries {
+			if q.Name == "lodash" {
+				out[i] = []osv.Vuln{{ID: "GHSA-x", Aliases: []string{"CVE-2021-23337"},
+					Severity: []osv.Severity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}},
+					Affected: []osv.Affected{{Package: osv.AffectedPackage{Name: "lodash", Ecosystem: "npm"},
+						Ranges: []osv.Range{{Events: []osv.Event{{Introduced: "0"}, {Fixed: "4.17.21"}}}}}}}}
+			}
+		}
+		return out, nil
+	})
+	stubIntel(t, intel.Lookup{})
+	stubAcksEmpty(t)
+
+	var notes []string
+	result, err := Execute(context.Background(), Options{Repo: []string{dir}}, func(e Event) {
+		if e.Kind == EvNote {
+			notes = append(notes, e.Text)
+		}
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	if len(queried) != 2 {
+		t.Fatalf("queried = %+v, want lodash and jest", queried)
+	}
+	byName := map[string]osv.PackageQuery{}
+	for _, q := range queried {
+		byName[q.Name] = q
+	}
+	if q := byName["lodash"]; q.Ecosystem != "npm" || q.Version != "4.17.21" {
+		t.Errorf("lodash query = %+v", q)
+	}
+	if _, ok := byName["zlib"]; ok {
+		t.Errorf("the Conan package should not be queried: %+v", queried)
+	}
+	if result.DepsScanned != 2 {
+		t.Errorf("DepsScanned = %d, want 2", result.DepsScanned)
+	}
+	if len(result.Repos) != 1 || result.Repos[0] != dir {
+		t.Errorf("Repos = %+v, want [%s]", result.Repos, dir)
+	}
+	if len(result.Findings) != 1 {
+		t.Fatalf("findings = %+v, want the lodash CVE", result.Findings)
+	}
+	if f := result.Findings[0]; f.CVEID != "CVE-2021-23337" || f.App != "lodash" ||
+		f.AppVersion != "4.17.21" || f.Source != "npm" {
+		t.Errorf("finding = %+v", f)
+	}
+	if joined := strings.Join(notes, "\n"); !strings.Contains(joined, "Conan") {
+		t.Errorf("notes = %q, want the Conan coverage note", joined)
+	}
+}
+
+func TestExecuteRepoScanProd(t *testing.T) {
+	// --prod skips the development dependencies: only the direct lodash
+	// remains to be checked.
+	dir := repoFixture(t)
+
+	var queried []osv.PackageQuery
+	stubOSVBatches(t, func(_ context.Context, _ *osv.Client, queries []osv.PackageQuery) ([][]osv.Vuln, error) {
+		queried = queries
+		return make([][]osv.Vuln, len(queries)), nil
+	})
+	stubIntel(t, intel.Lookup{})
+	stubAcksEmpty(t)
+
+	result, err := Execute(context.Background(), Options{Repo: []string{dir}, Prod: true}, nil)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(queried) != 1 || queried[0].Name != "lodash" {
+		t.Fatalf("queried = %+v, want only lodash", queried)
+	}
+	if result.DepsScanned != 1 {
+		t.Errorf("DepsScanned = %d, want 1", result.DepsScanned)
+	}
+}
+
+func TestExecuteRepoScanNoLockFiles(t *testing.T) {
+	// A repository without lock or manifest files reports that there is
+	// nothing to check, and the batched query is never made.
+	dir := t.TempDir()
+
+	queried := false
+	stubOSVBatches(t, func(_ context.Context, _ *osv.Client, _ []osv.PackageQuery) ([][]osv.Vuln, error) {
+		queried = true
+		return nil, nil
+	})
+	stubAcksEmpty(t)
+
+	var notes []string
+	result, err := Execute(context.Background(), Options{Repo: []string{dir}}, func(e Event) {
+		if e.Kind == EvNote {
+			notes = append(notes, e.Text)
+		}
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if queried {
+		t.Error("the batched OSV query should not run with no dependencies")
+	}
+	if result.DepsScanned != 0 || len(result.Findings) != 0 {
+		t.Errorf("result = %+v, want an empty scan", result)
+	}
+	if len(notes) != 1 || notes[0] != "note: no pinned dependencies to check" {
+		t.Errorf("notes = %q, want the no-dependencies note", notes)
+	}
+}
+
+func TestExecuteRepoScanMissingRoot(t *testing.T) {
+	// A repository path that does not exist is a failed run, not a note.
+	_, err := Execute(context.Background(), Options{Repo: []string{filepath.Join(t.TempDir(), "nope")}}, nil)
+	if err == nil {
+		t.Fatal("Execute = nil error, want the missing-root error")
 	}
 }
 

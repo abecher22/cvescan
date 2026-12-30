@@ -152,6 +152,38 @@ func TestValidateOptions(t *testing.T) {
 	}
 }
 
+func TestValidateOptionsRepo(t *testing.T) {
+	// A plain --repo run passes.
+	if err := validateOptions(scan.Options{Repo: []string{"."}}); err != nil {
+		t.Errorf("validateOptions(repo) = %v, want nil", err)
+	}
+	// Output and gating options ride along: --json, --sarif, --vex, --diff,
+	// and --fail-on describe or gate the result, not the scan mode.
+	for _, opts := range []scan.Options{
+		{Repo: []string{"."}, JSONOut: true},
+		{Repo: []string{"."}, SARIFOut: true},
+		{Repo: []string{"."}, VEX: true},
+		{Repo: []string{"."}, Diff: "prev.json"},
+		{Repo: []string{"."}, FailOn: "high"},
+	} {
+		if err := validateOptions(opts); err != nil {
+			t.Errorf("validateOptions(%+v) = %v, want nil", opts, err)
+		}
+	}
+	// --sbom, --fix, and --load are scan modes a repository scan cannot
+	// share: the SBOM export and the replay read the installed inventory,
+	// and the upgrade commands are for installed software.
+	for _, opts := range []scan.Options{
+		{Repo: []string{"."}, SBOM: "spdx"},
+		{Repo: []string{"."}, Fix: true},
+		{Repo: []string{"."}, Load: "saved.json"},
+	} {
+		if err := validateOptions(opts); err == nil || !strings.Contains(err.Error(), "--repo") {
+			t.Errorf("validateOptions(%+v) = %v, want the --repo exclusivity error", opts, err)
+		}
+	}
+}
+
 func TestValidateOptionsSBOM(t *testing.T) {
 	// Both SBOM formats are valid on their own.
 	for _, format := range []string{"spdx", "cyclonedx"} {
@@ -1028,6 +1060,45 @@ func TestRunMainFlagBeatsConfig(t *testing.T) {
 	}
 	if captured.Workers != 3 {
 		t.Errorf("Workers = %d, want 3 (flag wins over config)", captured.Workers)
+	}
+}
+
+func TestRunMainRepoFlags(t *testing.T) {
+	headless(t)
+	captured := stubScanCapture(t, &report.Result{Findings: []report.Finding{finding("lodash", "CVE-9", "HIGH", 7.5)}})
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--repo", ".", "--repo", "other", "--prod", "--no-tui"}
+	code := runMain(context.Background(), args, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0 (stderr: %s)", code, stderr.String())
+	}
+	if len(captured.Repo) != 2 || captured.Repo[0] != "." || captured.Repo[1] != "other" {
+		t.Errorf("Repo = %+v, want [. other]", captured.Repo)
+	}
+	if !captured.Prod {
+		t.Error("Prod = false, want true from --prod")
+	}
+}
+
+func TestRunMainRepoConflicts(t *testing.T) {
+	// The modes --repo cannot share are rejected before any scan runs.
+	headless(t)
+	stubScanCapture(t, &report.Result{})
+
+	for _, args := range [][]string{
+		{"--repo", ".", "--sbom", "spdx"},
+		{"--repo", ".", "--fix"},
+		{"--repo", ".", "--load", "saved.json"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := runMain(context.Background(), args, &stdout, &stderr)
+		if code != 1 {
+			t.Errorf("runMain(%v) = %d, want 1 (stderr: %s)", args, code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "--repo") {
+			t.Errorf("runMain(%v) stderr = %q, want the --repo conflict message", args, stderr.String())
+		}
 	}
 }
 

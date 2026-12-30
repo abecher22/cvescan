@@ -25,6 +25,7 @@ import (
 	"github.com/abecher22/cvescan/internal/match"
 	"github.com/abecher22/cvescan/internal/nvd"
 	"github.com/abecher22/cvescan/internal/osv"
+	"github.com/abecher22/cvescan/internal/repo"
 	"github.com/abecher22/cvescan/internal/report"
 	"github.com/abecher22/cvescan/internal/ui"
 )
@@ -78,6 +79,16 @@ type Options struct {
 	// shares one startup pass between the scan and the software screen).
 	// When nil, Execute enumerates the inventory itself.
 	Inventory *inventory.Bundle
+
+	// Repo names the repository paths to scan for pinned dependencies
+	// (--repo). It is a scan mode like --sbom: the run discovers dependencies
+	// from lock and manifest files instead of the installed inventory. It is
+	// mutually exclusive with the inventory-based modes.
+	Repo []string
+
+	// Prod skips development dependencies when scanning repositories
+	// (--prod). It is ignored outside --repo mode.
+	Prod bool
 }
 
 // Target is one thing to scan: an application, the OS, or an extension.
@@ -342,16 +353,24 @@ type Event struct {
 // was given. --tui forces it. A diff run is always headless: the comparison
 // is a report, not a session. An SBOM run is headless too: it exports a
 // document. A --fix run is headless: it prints commands, not a session. A
-// --vex run is headless: it exports an OpenVEX document.
+// --vex run is headless: it exports an OpenVEX document. A --repo run is
+// headless as well: its software screen would show the installed inventory,
+// which a repository scan does not read.
 func UseTUI(opts Options, stdoutTTY bool) bool {
-	return !opts.JSONOut && !opts.SARIFOut && opts.SBOM == "" && !opts.Fix && !opts.VEX && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
+	return len(opts.Repo) == 0 && !opts.JSONOut && !opts.SARIFOut && opts.SBOM == "" && !opts.Fix && !opts.VEX && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
 }
 
 // Execute performs the full scan, reporting progress through emit (a nil
-// emit discards it). The returned result is sorted and summarized.
+// emit discards it). The returned result is sorted and summarized. A --repo
+// run performs the repository scan instead: it discovers dependencies pinned
+// in repository lock and manifest files and checks them against OSV.dev.
 func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Result, error) {
 	if emit == nil {
 		emit = func(Event) {}
+	}
+
+	if len(opts.Repo) > 0 {
+		return executeRepoScan(ctx, opts, emit)
 	}
 
 	apps, exts, err := enumerateInventory(ctx, opts, emit)
@@ -1163,4 +1182,81 @@ func osvFinding(t Target, v osv.Vuln) report.Finding {
 		f.Reference = refs[0]
 	}
 	return f
+}
+
+// osvBatchQueryFn is the batched OSV query step used by repository scans. It
+// is a var so tests can stub it without touching the OSV API.
+var osvBatchQueryFn = func(ctx context.Context, client *osv.Client, queries []osv.PackageQuery) ([][]osv.Vuln, error) {
+	return client.QueryBatch(ctx, queries)
+}
+
+// executeRepoScan is the --repo scan mode: it discovers dependencies pinned
+// in repository lock and manifest files and checks them against OSV.dev,
+// instead of the installed inventory. There is no checkpoint: the scan is a
+// single batched OSV call, so an interrupted run simply fails and is re-run.
+func executeRepoScan(ctx context.Context, opts Options, emit func(Event)) (*report.Result, error) {
+	noun := "repositories"
+	if len(opts.Repo) == 1 {
+		noun = "repository"
+	}
+	emit(Event{Kind: EvPhase, Text: fmt.Sprintf("Discovering dependencies in %d %s…", len(opts.Repo), noun)})
+	disc, err := repo.Discover(opts.Repo, repo.Options{Prod: opts.Prod})
+	if err != nil {
+		return nil, err
+	}
+	for _, note := range disc.Notes {
+		emit(Event{Kind: EvNote, Text: note})
+	}
+
+	result := &report.Result{
+		SchemaVersion: report.SchemaVersion,
+		ScanTime:      time.Now().UTC(),
+		Repos:         disc.Roots,
+	}
+
+	var queries []osv.PackageQuery
+	queryable := make([]repo.Dependency, 0, len(disc.Dependencies))
+	for _, dep := range disc.Dependencies {
+		if !dep.Queryable() {
+			continue
+		}
+		queryable = append(queryable, dep)
+		queries = append(queries, osv.PackageQuery{Ecosystem: dep.Ecosystem, Name: dep.Name, Version: dep.Version})
+	}
+	result.DepsScanned = len(queryable)
+
+	if len(queries) == 0 {
+		emit(Event{Kind: EvNote, Text: "note: no pinned dependencies to check"})
+	} else {
+		emit(Event{Kind: EvPhase, Text: fmt.Sprintf("Checking %d dependencies against OSV.dev…", len(queries))})
+		client := osv.NewClient(opts.Refresh, opts.Timeout)
+		all, err := osvBatchQueryFn(ctx, client, queries)
+		if err != nil {
+			return nil, err
+		}
+		for i, vulns := range all {
+			result.Findings = append(result.Findings, osvFindings(repoTarget(queryable[i]), vulns)...)
+		}
+	}
+
+	if len(result.Findings) > 0 && ctx.Err() == nil {
+		enrichExploits(ctx, result, opts, emit)
+	}
+	applyAcknowledgements(result, emit)
+	report.SortFindings(result.Findings)
+	result.Summarize()
+	emit(Event{Kind: EvDone, Result: result})
+	return result, nil
+}
+
+// repoTarget is the scan target for a repository dependency. Source carries
+// the OSV ecosystem label ("npm", "PyPI", …) so a finding says which
+// ecosystem pinned the dependency.
+func repoTarget(dep repo.Dependency) Target {
+	return Target{
+		Name:      dep.Name,
+		Version:   dep.Version,
+		Ecosystem: dep.Ecosystem,
+		Source:    dep.Ecosystem,
+	}
 }

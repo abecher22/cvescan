@@ -196,6 +196,9 @@ go build -o bin/cvescan ./cmd/cvescan
 # Compare a scan against a previous saved result — what changed?
 ./bin/cvescan --diff baseline.json
 
+# Scan a repository for pinned dependencies instead of the installed software
+./bin/cvescan --repo . --prod
+
 # Exit non-zero (code 2) when anything HIGH or worse is found —
 # for cron jobs and CI gates
 ./bin/cvescan --json --fail-on high > results.json
@@ -214,6 +217,8 @@ is piped) it falls back to a per-app progress list.
 | `--fix` | off | Print the upgrade commands for the findings and exit (mutually exclusive with the other outputs — see [Upgrade commands](#upgrade-commands)) |
 | `--sbom` | — | Export the installed-software inventory as an SBOM: `spdx` or `cyclonedx` (mutually exclusive with the other outputs — see [SBOM export](#sbom-export)) |
 | `--vex` | off | Export the findings as an OpenVEX document (mutually exclusive with the other outputs — see [VEX export and import](#vex-export-and-import)) |
+| `--repo` | — | Scan a repository for pinned dependencies instead of the installed inventory; repeatable (see [Repository scans](#repository-scans)) |
+| `--prod` | off | Skip development dependencies in `--repo` mode |
 | `--apps` | all | Comma-separated terms; only scan apps whose name contains one |
 | `--all` | off | Include everything, not just the user-facing applications |
 | `--no-os` | off | Skip the built-in OS target (macOS, Linux kernel) |
@@ -535,6 +540,49 @@ An SBOM run is always headless (like `--json` and `--sarif`), never touches
 the scan history, and makes no NVD or OSV calls — it only enumerates the
 installed software. It cannot be combined with `--json`, `--sarif`, `--load`,
 or `--diff`.
+
+## Repository scans
+
+`--repo` scans a repository instead of the machine: cvescan discovers the
+dependencies pinned in the repository's lock and manifest files and checks
+each pinned version against OSV.dev. It answers the supply-chain question
+the inventory cannot: not "what is installed here", but "what does this code
+pin, and is any of it vulnerable".
+
+The parsers read `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`,
+`bun.lock`, `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock`,
+`requirements.txt`, `go.mod`, `Cargo.lock`, `Gemfile.lock`, `composer.lock`,
+`packages.lock.json`, `gradle.lockfile`, `pom.xml`, `mix.lock`,
+`Package.resolved`, `pubspec.lock`, `conan.lock`, and `vcpkg.json`.
+
+```sh
+# Scan the current repository
+./bin/cvescan --repo .
+
+# Several repositories at once, production dependencies only
+./bin/cvescan --repo ~/code/api --repo ~/code/web --prod
+
+# Gate CI on a HIGH or worse among the pinned dependencies
+./bin/cvescan --repo . --json --fail-on high > repo-scan.json
+```
+
+`--prod` skips development dependencies — the test and build tools a lock
+file marks as dev; without it, every pinned dependency is checked.
+
+The scan is always headless — the TUI's software screen shows the installed
+inventory, which a repository scan does not read — and it makes a single
+batched OSV.dev call for every queryable dependency. Conan and vcpkg
+dependencies are listed but not checked: OSV has no ecosystem for them. A
+dependency pinned by version range or reference rather than an exact version
+is listed, not scanned.
+
+The result carries the repository paths and the number of dependencies
+checked, and every finding names the ecosystem that pinned it. A repository
+scan cannot be combined with `--sbom` (which exports the installed
+inventory), `--fix` (whose commands upgrade installed software — a pinned
+dependency is fixed by updating its manifest and lockfile), or `--load` (a
+replay is not a scan); `--json`, `--sarif`, `--vex`, `--diff`, and
+`--fail-on` all compose with it.
 
 ## VEX export and import
 

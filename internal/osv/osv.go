@@ -162,7 +162,7 @@ func (c *Client) Query(ctx context.Context, ecosystem, name, version string) ([]
 			Version: version,
 			Page:    page,
 		}
-		body, err := c.get(ctx, req)
+		body, err := c.get(ctx, "/query", req)
 		if err != nil {
 			return nil, err
 		}
@@ -179,15 +179,15 @@ func (c *Client) Query(ctx context.Context, ecosystem, name, version string) ([]
 	return all, nil
 }
 
-// get performs a cached GET-free POST against the OSV API with retries. The
-// cache key is the request body: the same query always hashes to the same
-// entry.
-func (c *Client) get(ctx context.Context, req queryRequest) ([]byte, error) {
+// get performs a cached POST against the OSV API at the given path with
+// retries. The cache key is the path and request body: the same request
+// always hashes to the same entry.
+func (c *Client) get(ctx context.Context, path string, req any) ([]byte, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
-	key := "POST " + c.baseURL + "/query " + string(body)
+	key := "POST " + c.baseURL + path + " " + string(body)
 
 	if !c.refresh {
 		if data, ok := c.cache.Get(key, vulnTTL); ok {
@@ -201,7 +201,7 @@ func (c *Client) get(ctx context.Context, req queryRequest) ([]byte, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/query", strings.NewReader(string(body)))
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, strings.NewReader(string(body)))
 		if err != nil {
 			return nil, err
 		}

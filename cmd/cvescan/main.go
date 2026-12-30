@@ -167,6 +167,8 @@ func newFlagSet(f *flags, stderr io.Writer) *flag.FlagSet {
 	fs.BoolVar(&f.opts.Fix, "fix", false, "print the upgrade commands for the findings and exit (nothing is executed)")
 	fs.StringVar(&f.opts.SBOM, "sbom", "", "export the installed-software inventory as an SBOM (spdx, cyclonedx)")
 	fs.BoolVar(&f.opts.VEX, "vex", false, "export the findings as an OpenVEX document")
+	fs.Var((*repoPaths)(&f.opts.Repo), "repo", "scan a repository for pinned dependencies (repeatable)")
+	fs.BoolVar(&f.opts.Prod, "prod", false, "skip development dependencies in --repo mode")
 	fs.BoolVar(&f.opts.Refresh, "refresh", false, "ignore cached NVD responses and re-fetch")
 	fs.BoolVar(&f.opts.All, "all", false, "include everything, not just the user-facing applications")
 	fs.BoolVar(&f.opts.NoOS, "no-os", false, "skip the built-in OS target (macOS, Linux kernel)")
@@ -584,10 +586,27 @@ func listAcksRun(stdout, stderr io.Writer) int {
 	return 0
 }
 
+// repoPaths collects the repeatable --repo flag: every occurrence appends a
+// repository path.
+type repoPaths []string
+
+func (r *repoPaths) String() string {
+	return strings.Join(*r, string(os.PathListSeparator))
+}
+
+func (r *repoPaths) Set(v string) error {
+	if strings.TrimSpace(v) == "" {
+		return errors.New("empty repository path")
+	}
+	*r = append(*r, v)
+	return nil
+}
+
 // validateOptions rejects option combinations and values the run cannot
 // honor: an unknown --fail-on band, --json with --sarif, --vex combined with
 // another output format, an --sbom combined with another output or a
-// saved-result replay, an unknown SBOM format, and a negative --workers.
+// saved-result replay, an unknown SBOM format, a negative --workers, and a
+// --repo combined with --sbom, --fix, or --load.
 func validateOptions(opts scan.Options) error {
 	if err := validateFailOn(opts.FailOn); err != nil {
 		return err
@@ -600,6 +619,17 @@ func validateOptions(opts scan.Options) error {
 	}
 	if opts.VEX && (opts.JSONOut || opts.SARIFOut || opts.Fix || opts.SBOM != "") {
 		return errors.New("choose one of --vex, --json, --sarif, --fix, or --sbom, not more")
+	}
+	if len(opts.Repo) > 0 {
+		if opts.SBOM != "" {
+			return errors.New("--repo scans repositories; it cannot be combined with --sbom, which exports the installed-software inventory")
+		}
+		if opts.Fix {
+			return errors.New("--repo scans repositories; it cannot be combined with --fix: upgrade commands are for installed software, not for pinned dependencies")
+		}
+		if opts.Load != "" {
+			return errors.New("--repo scans repositories; it cannot be combined with --load, which replays a saved result")
+		}
 	}
 	if opts.SBOM != "" {
 		if err := validateSBOM(opts); err != nil {
