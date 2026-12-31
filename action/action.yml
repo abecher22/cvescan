@@ -115,6 +115,9 @@ runs:
         EXTRA_ARGS: ${{ inputs.args }}
       run: |
         set -uo pipefail
+        # Each composite step gets its own shell, so put the install step's
+        # binary back on PATH.
+        export PATH="$RUNNER_TEMP:$PATH"
         code=0
         cvescan --sarif \
           ${FAIL_ON:+--fail-on "$FAIL_ON"} \
