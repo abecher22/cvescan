@@ -1,0 +1,158 @@
+# First-party GitHub Action for cvescan.
+#
+# Composite action: installs a cvescan release, scans the runner's installed
+# software headlessly with --sarif, optionally gates the build with
+# --fail-on, and uploads the SARIF 2.1.0 document to GitHub code scanning.
+#
+# It downloads the prebuilt release — it never builds the checked-out source
+# — so it works in any repository, including forks, with no checkout step.
+#
+# The workflow that uses it needs:
+#
+#   permissions:
+#     contents: read          # download the release binary
+#     security-events: write  # upload the SARIF (only when upload-sarif is on)
+
+name: cvescan
+
+description: >-
+  Scan the runner for known CVEs with cvescan, optionally gate the build
+  with --fail-on, and upload SARIF 2.1.0 to GitHub code scanning.
+
+inputs:
+  api-key:
+    description: >-
+      NVD API key. With one, cvescan runs 16 workers against the
+      authenticated rate limit instead of 4. Leave empty to scan with the
+      unauthenticated quota.
+    required: false
+    default: ""
+  fail-on:
+    description: >-
+      Severity threshold that fails the build: critical, high, medium, or
+      low. Leave empty to scan without a gate.
+    required: false
+    default: ""
+  timeout:
+    description: >-
+      Per-request HTTP timeout as a Go duration (90s, 2m, ...). Leave empty
+      for the default (90s).
+    required: false
+    default: ""
+  args:
+    description: >-
+      Extra cvescan flags, space-separated — e.g. "--no-os --no-extensions"
+      to skip the operating system and browser extensions, or "--apps
+      docker,git" to scan a subset of the installed software.
+    required: false
+    default: ""
+  version:
+    description: >-
+      Release tag to install (e.g. v1.2.3). Leave empty to install the
+      latest release.
+    required: false
+    default: ""
+  upload-sarif:
+    description: >-
+      Upload the SARIF to GitHub code scanning. Set to "false" to scan
+      without uploading; the workflow then does not need the
+      security-events permission.
+    required: false
+    default: "true"
+
+outputs:
+  exit-code:
+    description: >-
+      cvescan's exit code: 0 = clean or below the gate, 2 = the gate was
+      reached, anything else = the scan failed.
+    value: ${{ steps.scan.outputs.exit }}
+  sarif-file:
+    description: >-
+      Path of the SARIF document the scan produced (absent when the scan
+      never ran).
+    value: ${{ runner.temp }}/cvescan.sarif
+
+runs:
+  using: composite
+  steps:
+    - name: Install cvescan
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        os="$(uname | tr '[:upper:]' '[:lower:]')"
+        case "$(uname -m)" in
+        x86_64)
+          arch=amd64
+          ;;
+        arm64 | aarch64)
+          arch=arm64
+          ;;
+        *)
+          echo "Unsupported architecture: $(uname -m)" >&2
+          exit 1
+          ;;
+        esac
+        tag="${{ inputs.version }}"
+        if [ -n "$tag" ]; then
+          gh release download --repo abecher22/cvescan "$tag" \
+            --pattern "cvescan_*_${os}_${arch}.tar.gz" --dir "$RUNNER_TEMP"
+        else
+          gh release download --repo abecher22/cvescan \
+            --pattern "cvescan_*_${os}_${arch}.tar.gz" --dir "$RUNNER_TEMP"
+        fi
+        tar -xzf "$RUNNER_TEMP"/cvescan_*_${os}_${arch}.tar.gz -C "$RUNNER_TEMP"
+        "$RUNNER_TEMP/cvescan" --version
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        NVD_API_KEY: ${{ inputs.api-key }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        TIMEOUT: ${{ inputs.timeout }}
+        EXTRA_ARGS: ${{ inputs.args }}
+      run: |
+        set -uo pipefail
+        code=0
+        cvescan --sarif \
+          ${FAIL_ON:+--fail-on "$FAIL_ON"} \
+          ${TIMEOUT:+--timeout "$TIMEOUT"} \
+          $EXTRA_ARGS \
+          > "$RUNNER_TEMP/cvescan.sarif" \
+          2> >(tee "$RUNNER_TEMP/cvescan.log") || code=$?
+        echo "exit=$code" >> "$GITHUB_OUTPUT"
+        {
+          echo "## cvescan"
+          echo
+          echo "Exit code $code (0 = clean or below the gate, 1 = the run failed, 2 = the gate was reached)"
+          if [ -s "$RUNNER_TEMP/cvescan.log" ]; then
+            echo
+            echo '```'
+            tail -n 20 "$RUNNER_TEMP/cvescan.log"
+            echo '```'
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload SARIF to code scanning
+      if: ${{ inputs.upload-sarif == 'true' && (steps.scan.outputs.exit == '0' || steps.scan.outputs.exit == '2') }}
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ runner.temp }}/cvescan.sarif
+
+    - name: Gate
+      if: always()
+      shell: bash
+      run: |
+        code="${{ steps.scan.outputs.exit }}"
+        if [ -z "$code" ]; then
+          echo "::error::cvescan never ran — check the install step above"
+          exit 1
+        fi
+        if [ "$code" = "1" ] && [ -f "$RUNNER_TEMP/cvescan.log" ]; then
+          echo "::group::cvescan log"
+          cat "$RUNNER_TEMP/cvescan.log"
+          echo "::endgroup::"
+        fi
+        exit "$code"

@@ -508,6 +508,62 @@ Notes:
 - The baseline is the previous run's artifact rather than a cache entry —
   artifacts are immutable and never evicted mid-week, so a weekly schedule
   never races for them.
+- For a single-step, no-baseline version of this — any repository, no issue
+  tracking — see [GitHub Action](#github-action).
+
+## GitHub Action
+
+The [first-party action](action/) does the scan in one step:
+
+```yaml
+name: cve-scan
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  cve-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: abecher22/cvescan/action@v1
+        with:
+          api-key: ${{ secrets.NVD_API_KEY }}  # optional; lifts the NVD rate limit
+          fail-on: high                         # optional; gates the build
+          args: --no-os --no-extensions         # optional; extra flags
+```
+
+The action installs cvescan from the latest release of this repository —
+it never builds the checked-out source — so it works in any repository
+without a checkout step. It runs the scan headless with `--sarif`, uploads
+the document to GitHub code scanning, and re-exits with the scan's code,
+so `fail-on` reddens the run the same way it does in `scan.yml`.
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| `api-key` | *(empty)* | NVD API key; 16 workers instead of 4 |
+| `fail-on` | *(empty)* | Gate threshold: `critical`, `high`, `medium`, or `low` |
+| `timeout` | *(empty)* | Per-request HTTP timeout (Go duration; default 90s) |
+| `args` | *(empty)* | Extra cvescan flags, space-separated |
+| `version` | *(empty)* | Release tag to install, e.g. `v1.2.3`; empty = latest release |
+| `upload-sarif` | `true` | Set `false` to skip the code scanning upload |
+
+Notes:
+
+- Pin the action to a release tag — `abecher22/cvescan/action@v1.2.3` — and
+  set `version` to the same tag for a fully reproducible scan; without
+  `version`, every run installs the latest release.
+- The SARIF upload needs code scanning — free for public repositories,
+  GitHub Advanced Security on private ones — and the
+  `security-events: write` permission. With `upload-sarif: false`, neither
+  is required.
+- The action exposes an `exit-code` output — `0` = clean or below the gate,
+  `2` = gate reached, anything else = the scan failed — for workflows that
+  want to branch on the result.
 
 ## SBOM export
 

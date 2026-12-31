@@ -1,0 +1,60 @@
+# End-to-end test for the first-party GitHub Action (action/).
+#
+# It exercises the action exactly as a consumer would — `uses: ./action` —
+# but the action installs the latest release rather than the checked-out
+# source, so this validates the action's wiring and the release pipeline's
+# health, not this repository's Go code.
+#
+# The matrix covers both scan paths and both install paths:
+#   - ubuntu-latest: a dpkg package (git) — the OSV distro path
+#   - macos-latest: a system app (Safari) — the NVD CPE path
+#   - ubuntu-latest (pinned tag): the version-input branch of the install
+#     step — keep the tag in sync with the newest release as they land
+#
+# There is deliberately no --fail-on gate: a real finding on a public
+# runner would turn PRs red, and the point of this workflow is that the
+# action installs, scans, and uploads — not that the runners are clean.
+
+name: action (e2e)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+env:
+  NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+
+jobs:
+  e2e:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu (latest)
+            os: ubuntu-latest
+            args: --no-os --no-extensions --apps git
+          - name: macos (NVD path)
+            os: macos-latest
+            args: --no-os --no-extensions --apps safari
+          # Bump to the newest release tag as new releases land.
+          - name: ubuntu (pinned tag)
+            os: ubuntu-latest
+            args: --no-os --no-extensions --apps git
+            version: v0.12.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Run the action
+        uses: ./action
+        with:
+          args: ${{ matrix.args }}
+          version: ${{ matrix.version }}
