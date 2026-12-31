@@ -48,7 +48,7 @@ jobs:
           - name: ubuntu (pinned tag)
             os: ubuntu-latest
             args: --no-os --no-extensions --apps git
-            version: v0.12.0
+            version: v0.13.0
     steps:
       - name: Checkout
         uses: actions/checkout@v7
