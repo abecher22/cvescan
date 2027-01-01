@@ -109,7 +109,7 @@ runs:
       id: scan
       shell: bash
       env:
-        NVD_API_KEY: ${{ inputs.api-key }}
+        NVD_API_KEY: ${{ inputs.api-key || env.NVD_API_KEY }}
         FAIL_ON: ${{ inputs.fail-on }}
         TIMEOUT: ${{ inputs.timeout }}
         EXTRA_ARGS: ${{ inputs.args }}
