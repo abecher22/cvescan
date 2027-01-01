@@ -1,6 +1,7 @@
 package version
 
 import (
+	"strconv"
 	"strings"
 )
 
@@ -23,6 +24,28 @@ func Normalize(v string) string {
 			}
 			break
 		}
+	}
+	return v
+}
+
+// DebianUpstream reduces a dpkg version to the upstream form NVD CPE ranges
+// are written against. A dpkg version is
+// "[epoch:]upstream_version[-debian_revision]" (deb-version(7)): the epoch is
+// dropped, and dpkg itself breaks the version apart at the last hyphen to
+// separate the upstream version from the Debian revision. The "+really"
+// rollback convention is honored: the part following it is the true upstream
+// version.
+func DebianUpstream(v string) string {
+	if i := strings.IndexByte(v, ':'); i >= 0 {
+		if _, err := strconv.ParseUint(v[:i], 10, 64); err == nil {
+			v = v[i+1:]
+		}
+	}
+	if i := strings.LastIndexByte(v, '-'); i >= 0 {
+		v = v[:i]
+	}
+	if i := strings.LastIndex(v, "+really"); i >= 0 {
+		v = v[i+len("+really"):]
 	}
 	return v
 }

@@ -37,6 +37,32 @@ var debianCovered = map[string]bool{
 	"14": true,
 }
 
+// alpineCovered lists the Alpine releases OSV actually publishes security
+// data for, verified by querying the OSV API: base releases 3.9 through
+// 3.24. OSV names the ecosystem "Alpine:v3.20" — with the "v" — and writes
+// the records against the full "-rN" packaged version, so the packages
+// cvescan inventories from an image's /lib/apk/db/installed are the form
+// that data is keyed on. Older releases answer with zero vulnerabilities
+// rather than an error, which is why they are gated out here.
+var alpineCovered = map[string]bool{
+	"3.9":  true,
+	"3.10": true,
+	"3.11": true,
+	"3.12": true,
+	"3.13": true,
+	"3.14": true,
+	"3.15": true,
+	"3.16": true,
+	"3.17": true,
+	"3.18": true,
+	"3.19": true,
+	"3.20": true,
+	"3.21": true,
+	"3.22": true,
+	"3.23": true,
+	"3.24": true,
+}
+
 var ubuntuCovered = map[string]bool{
 	"14.04": true,
 	"16.04": true,
@@ -57,6 +83,11 @@ var ubuntuCovered = map[string]bool{
 func Ecosystem(osRelease string) (string, bool) {
 	vals := parse(osRelease)
 	release := strings.TrimSpace(vals["VERSION_ID"])
+	if release == "" && strings.ToLower(strings.TrimSpace(vals["ID"])) == "alpine" {
+		// Alpine's os-release carries no VERSION_ID: its release is in
+		// PRETTY_NAME ("Alpine Linux v3.20").
+		release = alpineReleaseFromPretty(vals["PRETTY_NAME"])
+	}
 	if release == "" {
 		return "", false
 	}
@@ -73,6 +104,13 @@ func Ecosystem(osRelease string) (string, bool) {
 		// but only for the releases it covers; anything else falls back to NVD.
 		if ubuntuCovered[release] {
 			return "Ubuntu:" + release, true
+		}
+	case "alpine":
+		// Alpine's VERSION_ID is the full release ("3.20.10"); OSV keys
+		// Alpine's data by base release and names the ecosystem with the
+		// "v" prefix ("Alpine:v3.20").
+		if base := alpineBaseRelease(release); alpineCovered[base] {
+			return "Alpine:v" + base, true
 		}
 	}
 	return "", false
@@ -129,6 +167,28 @@ func parse(content string) map[string]string {
 		vals[strings.TrimSpace(key)] = strings.Trim(strings.TrimSpace(val), `"'`)
 	}
 	return vals
+}
+
+// alpineReleaseFromPretty extracts the release of an Alpine PRETTY_NAME:
+// the last field of "Alpine Linux v3.20", with its leading "v" dropped. It
+// reports "" when the name carries no such field.
+func alpineReleaseFromPretty(pretty string) string {
+	fields := strings.Fields(pretty)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.TrimPrefix(fields[len(fields)-1], "v")
+}
+
+// alpineBaseRelease returns the base release of an Alpine VERSION_ID: the
+// major.minor of "3.20.10". OSV publishes Alpine's security data per base
+// release, so the point release is dropped.
+func alpineBaseRelease(release string) string {
+	parts := strings.Split(release, ".")
+	if len(parts) >= 2 {
+		return parts[0] + "." + parts[1]
+	}
+	return release
 }
 
 // majorVersion returns the leading component of a dotted release ("9.4" → "9").

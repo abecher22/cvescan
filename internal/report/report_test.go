@@ -367,6 +367,35 @@ func TestWriteTableMarksAcknowledged(t *testing.T) {
 	}
 }
 
+func TestWriteTableImage(t *testing.T) {
+	// A --image scan reports per-image: the image line, not the apps line.
+	res := &Result{
+		Image:       "docker.io/library/alpine:3.20",
+		OSVersion:   "Alpine Linux v3.20",
+		AppsScanned: 5,
+		Findings:    []Finding{{Severity: "HIGH", Score: 7.5, CVEID: "CVE-1", App: "curl", AppVersion: "8.10.1-r0"}},
+	}
+	res.Summarize()
+	var buf bytes.Buffer
+	WriteTable(&buf, res, false)
+	out := buf.String()
+	if !strings.Contains(out, "image docker.io/library/alpine:3.20 Alpine Linux v3.20 | 5 packages scanned | 1 findings") {
+		t.Fatalf("table is missing the image line:\n%s", out)
+	}
+	if strings.Contains(out, "apps scanned") {
+		t.Fatalf("an image scan must not print the apps line:\n%s", out)
+	}
+
+	// A clean image scan says the packages matched nothing.
+	clean := &Result{Image: "docker.io/library/alpine:3.20", AppsScanned: 5}
+	clean.Summarize()
+	buf.Reset()
+	WriteTable(&buf, clean, false)
+	if !strings.Contains(buf.String(), "No known CVEs matched the packages in the image.") {
+		t.Fatalf("table is missing the image no-findings line:\n%s", buf.String())
+	}
+}
+
 func TestJSONCarriesAcknowledged(t *testing.T) {
 	// The document carries the per-finding flag and the result count, so
 	// a consumer can tell decided from active.

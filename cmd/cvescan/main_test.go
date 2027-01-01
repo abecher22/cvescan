@@ -184,6 +184,39 @@ func TestValidateOptionsRepo(t *testing.T) {
 	}
 }
 
+func TestValidateOptionsImage(t *testing.T) {
+	// A plain --image run passes.
+	if err := validateOptions(scan.Options{Image: "alpine:3.20"}); err != nil {
+		t.Errorf("validateOptions(image) = %v, want nil", err)
+	}
+	// Output and gating options ride along, like on a --repo run.
+	for _, opts := range []scan.Options{
+		{Image: "alpine:3.20", JSONOut: true},
+		{Image: "alpine:3.20", SARIFOut: true},
+		{Image: "alpine:3.20", VEX: true},
+		{Image: "alpine:3.20", Diff: "prev.json"},
+		{Image: "alpine:3.20", FailOn: "high"},
+	} {
+		if err := validateOptions(opts); err != nil {
+			t.Errorf("validateOptions(%+v) = %v, want nil", opts, err)
+		}
+	}
+	// --repo, --sbom, --fix, and --load are scan modes an image scan cannot
+	// share: the repository scan reads lock files, the SBOM export and the
+	// replay read the installed inventory, and the upgrade commands are for
+	// installed software, not for image packages.
+	for _, opts := range []scan.Options{
+		{Image: "alpine:3.20", Repo: []string{"."}},
+		{Image: "alpine:3.20", SBOM: "spdx"},
+		{Image: "alpine:3.20", Fix: true},
+		{Image: "alpine:3.20", Load: "saved.json"},
+	} {
+		if err := validateOptions(opts); err == nil || !strings.Contains(err.Error(), "--image") {
+			t.Errorf("validateOptions(%+v) = %v, want the --image exclusivity error", opts, err)
+		}
+	}
+}
+
 func TestValidateOptionsSBOM(t *testing.T) {
 	// Both SBOM formats are valid on their own.
 	for _, format := range []string{"spdx", "cyclonedx"} {

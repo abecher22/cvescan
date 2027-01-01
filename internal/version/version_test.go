@@ -141,3 +141,33 @@ func FuzzNormalize(f *testing.F) {
 		}
 	})
 }
+
+func TestDebianUpstream(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		// The plain shape: upstream version, no revision.
+		{"7.88.1", "7.88.1"},
+		// A Debian revision is everything after the last hyphen.
+		{"7.88.1-10+deb12u10", "7.88.1"},
+		{"5.2.15-2+deb12u1", "5.2.15"},
+		{"3.0.15-1~deb12u1", "3.0.15"},
+		// An epoch is dropped, whatever follows it.
+		{"1:7.88.1-10+deb12u10", "7.88.1"},
+		{"3:3.0.15-1~deb12u1", "3.0.15"},
+		{"2:9.0.1378-2", "9.0.1378"},
+		// A colon that is not a numeric epoch is part of the version.
+		{"7.88:1", "7.88:1"},
+		// The +really rollback convention: the true upstream version
+		// follows "+really".
+		{"5.36.0-7+really5.36.0-7", "5.36.0"},
+		// Nothing to reduce.
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := DebianUpstream(tc.in); got != tc.want {
+			t.Errorf("DebianUpstream(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

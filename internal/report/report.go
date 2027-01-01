@@ -81,8 +81,13 @@ type Result struct {
 	// SchemaVersion identifies the --json output format (see SchemaVersion).
 	SchemaVersion int `json:"schemaVersion"`
 
-	ScanTime          time.Time      `json:"scanTime"`
-	OSVersion         string         `json:"osVersion"`
+	ScanTime  time.Time `json:"scanTime"`
+	OSVersion string    `json:"osVersion"`
+	// Image names the container image a --image scan checked, fully
+	// qualified. It is empty for inventory and --repo scans.
+	Image string `json:"image,omitempty"`
+	// AppsScanned is the number of scan targets checked: the installed
+	// applications on a host scan, the image's packages on a --image scan.
 	AppsScanned       int            `json:"appsScanned"`
 	ExtensionsScanned int            `json:"extensionsScanned"`
 	Findings          []Finding      `json:"findings"`
@@ -399,14 +404,20 @@ func WriteTable(w io.Writer, r *Result, verbose bool) {
 		}
 		fmt.Fprintf(w, "%d %s scanned | %d dependencies checked | %d findings%s\n\n",
 			len(r.Repos), repoNoun, r.DepsScanned, len(r.Findings), ackedSeg)
+	} else if r.Image != "" {
+		fmt.Fprintf(w, "image %s %s%d packages scanned | %d findings%s\n\n",
+			r.Image, osSeg, r.AppsScanned, len(r.Findings), ackedSeg)
 	} else {
 		fmt.Fprintf(w, "%s%d apps scanned%s | %d findings%s\n\n", osSeg, r.AppsScanned, extSeg, len(r.Findings), ackedSeg)
 	}
 
 	if len(r.Findings) == 0 {
-		if len(r.Repos) > 0 {
+		switch {
+		case len(r.Repos) > 0:
 			fmt.Fprintln(w, "No known CVEs matched the pinned dependencies.")
-		} else {
+		case r.Image != "":
+			fmt.Fprintln(w, "No known CVEs matched the packages in the image.")
+		default:
 			fmt.Fprintln(w, "No known CVEs matched the installed software.")
 		}
 	} else {

@@ -640,6 +640,57 @@ dependency is fixed by updating its manifest and lockfile), or `--load` (a
 replay is not a scan); `--json`, `--sarif`, `--vex`, `--diff`, and
 `--fail-on` all compose with it.
 
+## Container image scans
+
+`--image` scans a container image instead of this machine: cvescan pulls the
+image from its registry — over the registry v2 protocol, with no container
+runtime or Docker daemon involved — and inventories the packages the image's
+package database records. The same matching engine a host scan uses then
+checks the image's packages: when the image's distro is one OSV publishes
+security data for (Debian, Ubuntu, Alpine), every package is checked against
+OSV.dev, which sees the distro's backported fixes; any other distro falls
+back to the NVD CPE path, and the run says so.
+
+```sh
+# Scan a tagged image
+./bin/cvescan --image alpine:3.20
+
+# A multi-arch image resolves to the image for this host's architecture
+./bin/cvescan --image debian:bookworm
+
+# Pin the exact manifest and gate CI on a HIGH or worse in the image
+./bin/cvescan --image myorg/app@sha256:abc123… --json --fail-on high > image-scan.json
+```
+
+The image's layers are walked without running them: cvescan keeps the
+topmost occurrence of `/etc/os-release` and of the package database, so a
+later layer that updates the distro or its packages is the one read. Layer
+blobs are pulled as plain gzip (or zstd) tars over HTTPS.
+
+cvescan reads two package databases, the ones the common base images use:
+
+- **dpkg** (`/var/lib/dpkg/status`) — Debian and Ubuntu images.
+- **apk** (`/lib/apk/db/installed`) — Alpine images.
+
+RHEL, CentOS, and Fedora images keep their package database in a Berkeley DB
+file (`/var/lib/rpm/Packages`, RHEL 8 and earlier) or a SQLite database
+(`/var/lib/rpm/rpmdb.sqlite`, RHEL 9 and later). cvescan recognizes those but
+does not yet parse the format, so an rpm-based image reports that clearly
+rather than scanning nothing and looking clean.
+
+Authentication follows what the registry asks for: an anonymous pull when the
+registry allows it, and a bearer token otherwise — with the credentials
+`~/.docker/config.json` records for the registry host, when it has any. The
+pull happens every run; cvescan keeps no local image cache.
+
+An image scan has no OS target, no extensions, and no checkpoint: there is
+nothing on the image beyond its distro and its packages, and an interrupted
+run is simply re-run. The result carries the image's fully-qualified
+reference and its resolved manifest digest, and every finding is reported
+per-image. `--image` cannot be combined with `--repo`, `--sbom`, `--fix`, or
+`--load`; `--json`, `--sarif`, `--vex`, `--diff`, `--apps`, `--fail-on`,
+`--refresh`, `--timeout`, `--workers`, and `--api-key` all compose with it.
+
 ## VEX export and import
 
 `--vex` writes the findings as an [OpenVEX](https://openvex.dev) document —

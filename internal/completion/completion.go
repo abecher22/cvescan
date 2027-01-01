@@ -35,6 +35,7 @@ var Flags = []Flag{
 	{Name: "vex", Desc: "export the findings as an OpenVEX document"},
 	{Name: "repo", Desc: "scan a repository for pinned dependencies (repeatable)", Files: true},
 	{Name: "prod", Desc: "skip development dependencies in --repo mode"},
+	{Name: "image", Desc: "scan a container image instead of this machine", Value: true},
 	{Name: "import-vex", Desc: "import an OpenVEX document: acknowledge its not_affected statements and exit"},
 	{Name: "refresh", Desc: "ignore cached NVD responses and re-fetch"},
 	{Name: "all", Desc: "include everything, not just user-facing applications"},

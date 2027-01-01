@@ -54,10 +54,34 @@ func TestEcosystem(t *testing.T) {
 			want:    "",
 			wantOK:  false,
 		},
-		// Distributions OSV does not cover fall back to NVD.
 		{
-			name:    "alpine is not mapped",
+			name:    "alpine stable",
 			content: "ID=alpine\nVERSION_ID=\"3.19\"\n",
+			want:    "Alpine:v3.19",
+			wantOK:  true,
+		},
+		// Alpine's real os-release carries no VERSION_ID: the release is
+		// in PRETTY_NAME.
+		{
+			name: "alpine os-release without version",
+			content: `NAME="Alpine Linux"
+ID=alpine
+PRETTY_NAME="Alpine Linux v3.20"
+HOME_URL="https://alpinelinux.org/"`,
+			want:   "Alpine:v3.20",
+			wantOK: true,
+		},
+		// A point release drops to its base release: 3.20.10 is covered
+		// when 3.20 is.
+		{
+			name:    "alpine point release",
+			content: "ID=alpine\nVERSION_ID=\"3.20.10\"\n",
+			want:    "Alpine:v3.20",
+			wantOK:  true,
+		},
+		{
+			name:    "alpine old release is not covered",
+			content: "ID=alpine\nVERSION_ID=\"3.8.9\"\n",
 			want:    "",
 			wantOK:  false,
 		},

@@ -89,6 +89,14 @@ type Options struct {
 	// Prod skips development dependencies when scanning repositories
 	// (--prod). It is ignored outside --repo mode.
 	Prod bool
+
+	// Image names a container image to scan instead of this machine
+	// (--image): the run pulls the image from its registry without a
+	// container runtime, inventories its package database, and checks the
+	// image's packages the way it checks the machine's — distro packages
+	// against OSV.dev's backported-fix data, everything else against the
+	// NVD CPE dictionary. Findings are reported per-image.
+	Image string
 }
 
 // Target is one thing to scan: an application, the OS, or an extension.
@@ -355,15 +363,18 @@ type Event struct {
 // document. A --fix run is headless: it prints commands, not a session. A
 // --vex run is headless: it exports an OpenVEX document. A --repo run is
 // headless as well: its software screen would show the installed inventory,
-// which a repository scan does not read.
+// which a repository scan does not read. A --image run is headless for the
+// same reason: its software screen would show the machine, not the image.
 func UseTUI(opts Options, stdoutTTY bool) bool {
-	return len(opts.Repo) == 0 && !opts.JSONOut && !opts.SARIFOut && opts.SBOM == "" && !opts.Fix && !opts.VEX && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
+	return len(opts.Repo) == 0 && opts.Image == "" && !opts.JSONOut && !opts.SARIFOut && opts.SBOM == "" && !opts.Fix && !opts.VEX && !opts.NoTUI && opts.Diff == "" && (opts.TUI || stdoutTTY)
 }
 
 // Execute performs the full scan, reporting progress through emit (a nil
 // emit discards it). The returned result is sorted and summarized. A --repo
 // run performs the repository scan instead: it discovers dependencies pinned
-// in repository lock and manifest files and checks them against OSV.dev.
+// in repository lock and manifest files and checks them against OSV.dev. An
+// --image run performs the image scan instead: it pulls the named container
+// image and checks the packages its package database records.
 func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Result, error) {
 	if emit == nil {
 		emit = func(Event) {}
@@ -371,6 +382,9 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 
 	if len(opts.Repo) > 0 {
 		return executeRepoScan(ctx, opts, emit)
+	}
+	if opts.Image != "" {
+		return executeImageScan(ctx, opts, emit)
 	}
 
 	apps, exts, err := enumerateInventory(ctx, opts, emit)
@@ -407,16 +421,7 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 	}
 
 	client := nvd.NewClient(opts.APIKey, opts.Refresh, opts.Timeout)
-	if opts.APIKey == "" && len(nvdTargets) > 0 {
-		cacheDir, err := os.UserCacheDir()
-		if err != nil {
-			cacheDir = os.TempDir()
-		}
-		emit(Event{Kind: EvNote, Text: "note: no NVD API key set — the public API allows 5 requests per 30s,\n" +
-			"      so a full scan is slow on first run. Set NVD_API_KEY (free at\n" +
-			"      https://nvd.nist.gov/developers/request-an-api-key) for ~10x speed.\n" +
-			"      Results are cached in " + filepath.Join(cacheDir, "cvescan") + " for future runs."})
-	}
+	nvdKeyNote(opts, nvdTargets, emit)
 
 	result := &report.Result{
 		SchemaVersion:     report.SchemaVersion,
@@ -438,6 +443,29 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 		clearCheckpoint()
 	}
 
+	return finishResult(ctx, result, opts, emit)
+}
+
+// nvdKeyNote reports, when an NVD pass will run without an API key, that the
+// public API is rate-limited and how to lift it.
+func nvdKeyNote(opts Options, nvdTargets []Target, emit func(Event)) {
+	if opts.APIKey == "" && len(nvdTargets) > 0 {
+		cacheDir, err := os.UserCacheDir()
+		if err != nil {
+			cacheDir = os.TempDir()
+		}
+		emit(Event{Kind: EvNote, Text: "note: no NVD API key set — the public API allows 5 requests per 30s,\n" +
+			"      so a full scan is slow on first run. Set NVD_API_KEY (free at\n" +
+			"      https://nvd.nist.gov/developers/request-an-api-key) for ~10x speed.\n" +
+			"      Results are cached in " + filepath.Join(cacheDir, "cvescan") + " for future runs."})
+	}
+}
+
+// finishResult post-processes a completed scan: exploit intelligence,
+// acknowledgements, deterministic ordering, the summary, and the EvDone
+// event. Every scan mode — the host scan, the --repo scan, the --image scan
+// — ends in it.
+func finishResult(ctx context.Context, result *report.Result, opts Options, emit func(Event)) (*report.Result, error) {
 	// Exploit intelligence: KEV membership and EPSS scores ride along on
 	// the findings. Best-effort — a source that cannot be reached leaves
 	// the findings unannotated.
@@ -942,25 +970,24 @@ func buildTargets(ctx context.Context, apps []inventory.App, osVersion string, o
 
 	scanned := inventory.SelectScanTargets(apps, opts.All)
 	if opts.AppsFilter != "" {
-		terms := SplitTerms(opts.AppsFilter)
-		var kept []inventory.App
-		matched := make(map[string]bool)
-		for _, a := range scanned {
-			lname := strings.ToLower(a.Name)
-			for _, term := range terms {
-				if strings.Contains(lname, term) {
-					kept = append(kept, a)
-					matched[term] = true
-					break
+		names := make([]string, len(scanned))
+		for i, a := range scanned {
+			names[i] = a.Name
+		}
+		kept := filterNames(SplitTerms(opts.AppsFilter), names, "installed app", emit)
+		if len(kept) < len(names) {
+			ok := make(map[string]bool, len(kept))
+			for _, n := range kept {
+				ok[n] = true
+			}
+			var filtered []inventory.App
+			for _, a := range scanned {
+				if ok[a.Name] {
+					filtered = append(filtered, a)
 				}
 			}
+			scanned = filtered
 		}
-		for _, term := range terms {
-			if !matched[term] {
-				emit(Event{Kind: EvNote, Text: fmt.Sprintf("warning: --apps term %q matched no installed app", term)})
-			}
-		}
-		scanned = kept
 	}
 
 	// Distro packages are scanned against the distro's own security data
@@ -1008,6 +1035,31 @@ func SplitTerms(s string) []string {
 		}
 	}
 	return terms
+}
+
+// filterNames keeps the names that contain at least one of the --apps terms
+// (case-insensitively) and warns about the terms that matched nothing. noun
+// is what the terms are matched against, for the warning — "installed app"
+// on a host scan, "package in the image" on an --image scan.
+func filterNames(terms []string, names []string, noun string, emit func(Event)) []string {
+	var kept []string
+	matched := make(map[string]bool)
+	for _, name := range names {
+		lname := strings.ToLower(name)
+		for _, term := range terms {
+			if strings.Contains(lname, term) {
+				kept = append(kept, name)
+				matched[term] = true
+				break
+			}
+		}
+	}
+	for _, term := range terms {
+		if !matched[term] {
+			emit(Event{Kind: EvNote, Text: fmt.Sprintf("warning: --apps term %q matched no %s", term, noun)})
+		}
+	}
+	return kept
 }
 
 // BuildExtensionTargets turns enumerated browser extensions into scan
@@ -1249,14 +1301,7 @@ func executeRepoScan(ctx context.Context, opts Options, emit func(Event)) (*repo
 		}
 	}
 
-	if len(result.Findings) > 0 && ctx.Err() == nil {
-		enrichExploits(ctx, result, opts, emit)
-	}
-	applyAcknowledgements(result, emit)
-	report.SortFindings(result.Findings)
-	result.Summarize()
-	emit(Event{Kind: EvDone, Result: result})
-	return result, nil
+	return finishResult(ctx, result, opts, emit)
 }
 
 // repoTarget is the scan target for a repository dependency. Source carries

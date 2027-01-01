@@ -515,6 +515,12 @@ func TestUseTUI(t *testing.T) {
 	if UseTUI(Options{Repo: []string{"."}, TUI: true}, false) {
 		t.Fatal("--repo disables TUI even when --tui forces it")
 	}
+	if UseTUI(Options{Image: "alpine:3.20"}, true) {
+		t.Fatal("--image disables TUI")
+	}
+	if UseTUI(Options{Image: "alpine:3.20", TUI: true}, false) {
+		t.Fatal("--image disables TUI even when --tui forces it")
+	}
 }
 
 // stubOSVBatches replaces the batched OSV query step with a canned response

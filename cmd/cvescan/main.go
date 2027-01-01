@@ -169,6 +169,7 @@ func newFlagSet(f *flags, stderr io.Writer) *flag.FlagSet {
 	fs.BoolVar(&f.opts.VEX, "vex", false, "export the findings as an OpenVEX document")
 	fs.Var((*repoPaths)(&f.opts.Repo), "repo", "scan a repository for pinned dependencies (repeatable)")
 	fs.BoolVar(&f.opts.Prod, "prod", false, "skip development dependencies in --repo mode")
+	fs.StringVar(&f.opts.Image, "image", "", "scan a container image instead of this machine (pulls the image and inventories its package database)")
 	fs.BoolVar(&f.opts.Refresh, "refresh", false, "ignore cached NVD responses and re-fetch")
 	fs.BoolVar(&f.opts.All, "all", false, "include everything, not just the user-facing applications")
 	fs.BoolVar(&f.opts.NoOS, "no-os", false, "skip the built-in OS target (macOS, Linux kernel)")
@@ -605,8 +606,9 @@ func (r *repoPaths) Set(v string) error {
 // validateOptions rejects option combinations and values the run cannot
 // honor: an unknown --fail-on band, --json with --sarif, --vex combined with
 // another output format, an --sbom combined with another output or a
-// saved-result replay, an unknown SBOM format, a negative --workers, and a
-// --repo combined with --sbom, --fix, or --load.
+// saved-result replay, an unknown SBOM format, a negative --workers, a
+// --repo combined with --sbom, --fix, or --load, and an --image combined
+// with --repo, --sbom, --fix, or --load.
 func validateOptions(opts scan.Options) error {
 	if err := validateFailOn(opts.FailOn); err != nil {
 		return err
@@ -629,6 +631,20 @@ func validateOptions(opts scan.Options) error {
 		}
 		if opts.Load != "" {
 			return errors.New("--repo scans repositories; it cannot be combined with --load, which replays a saved result")
+		}
+	}
+	if opts.Image != "" {
+		if len(opts.Repo) > 0 {
+			return errors.New("--image scans a container image; it cannot be combined with --repo, which scans repositories")
+		}
+		if opts.SBOM != "" {
+			return errors.New("--image scans a container image; it cannot be combined with --sbom, which exports the installed-software inventory")
+		}
+		if opts.Fix {
+			return errors.New("--image scans a container image; it cannot be combined with --fix: upgrade commands are for installed software, not for image packages")
+		}
+		if opts.Load != "" {
+			return errors.New("--image scans a container image; it cannot be combined with --load, which replays a saved result")
 		}
 	}
 	if opts.SBOM != "" {
