@@ -348,6 +348,35 @@ func AssessRisk(findings []Finding) RiskAssessment {
 	}
 }
 
+// writeFindingsTable prints the findings: severity, score, app, version,
+// CVE, and affected range columns, with a truncated description line under
+// each row. An acknowledged finding stays in the table, marked: it is
+// decided, not hidden.
+func writeFindingsTable(w io.Writer, r *Result) {
+	appW, verW := len("APP"), len("VERSION")
+	for _, f := range r.Findings {
+		if len(f.App) > appW {
+			appW = len(f.App)
+		}
+		if len(f.AppVersion) > verW {
+			verW = len(f.AppVersion)
+		}
+	}
+	fmt.Fprintf(w, "%-8s  %5s  %-*s  %-*s  %-16s  %s\n",
+		"SEVERITY", "SCORE", appW, "APP", verW, "VERSION", "CVE", "AFFECTED")
+	for _, f := range r.Findings {
+		acked := ""
+		if f.Acknowledged {
+			acked = "  [acked]"
+		}
+		fmt.Fprintf(w, "%-8s  %5.1f  %-*s  %-*s  %-16s  %s%s\n",
+			f.Severity, f.Score, appW, f.App, verW, f.AppVersion, f.CVEID, f.AffectedRange, acked)
+		if f.Description != "" {
+			fmt.Fprintf(w, "          %s\n", util.TruncateWords(f.Description, 100))
+		}
+	}
+}
+
 // writeTable prints a human-readable report.
 func WriteTable(w io.Writer, r *Result, verbose bool) {
 	fmt.Fprintf(w, "cvescan — %s\n", r.ScanTime.Local().Format("2006-01-02 15:04 MST"))
@@ -381,30 +410,7 @@ func WriteTable(w io.Writer, r *Result, verbose bool) {
 			fmt.Fprintln(w, "No known CVEs matched the installed software.")
 		}
 	} else {
-		appW, verW := len("APP"), len("VERSION")
-		for _, f := range r.Findings {
-			if len(f.App) > appW {
-				appW = len(f.App)
-			}
-			if len(f.AppVersion) > verW {
-				verW = len(f.AppVersion)
-			}
-		}
-		fmt.Fprintf(w, "%-8s  %5s  %-*s  %-*s  %-16s  %s\n",
-			"SEVERITY", "SCORE", appW, "APP", verW, "VERSION", "CVE", "AFFECTED")
-		for _, f := range r.Findings {
-			// An acknowledged finding stays in the table, marked:
-			// it is decided, not hidden.
-			acked := ""
-			if f.Acknowledged {
-				acked = "  [acked]"
-			}
-			fmt.Fprintf(w, "%-8s  %5.1f  %-*s  %-*s  %-16s  %s%s\n",
-				f.Severity, f.Score, appW, f.App, verW, f.AppVersion, f.CVEID, f.AffectedRange, acked)
-			if f.Description != "" {
-				fmt.Fprintf(w, "          %s\n", util.TruncateWords(f.Description, 100))
-			}
-		}
+		writeFindingsTable(w, r)
 	}
 
 	if len(r.Summary) > 0 {

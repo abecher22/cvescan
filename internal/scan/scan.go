@@ -390,28 +390,7 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 
 	var extTargets []Target
 	if !opts.NoExtensions {
-		if opts.Inventory == nil {
-			emit(Event{Kind: EvPhase, Text: "Enumerating browser extensions…"})
-			exts = extensions.List()
-		}
-		if len(exts) > 0 {
-			appNames := make(map[string]bool, len(apps))
-			for _, a := range apps {
-				appNames[strings.ToLower(strings.TrimSpace(a.Name))] = true
-			}
-			var extCollided []extensions.Extension
-			extTargets, extCollided = BuildExtensionTargets(exts, appNames)
-			emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: found %d browser extension(s)%s", len(exts), extensionBreakdown(exts))})
-			if len(extCollided) > 0 {
-				emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: %d extension(s) not scanned — their name matches an installed app, so the NVD CPE would be ambiguous", len(extCollided))})
-				if opts.Verbose {
-					for _, e := range extCollided {
-						emit(Event{Kind: EvNote, Text: fmt.Sprintf("  - %s (%s %s)", e.Name, e.Browser, e.Version)})
-					}
-				}
-			}
-			targets = append(targets, extTargets...)
-		}
+		targets, extTargets = addExtensionTargets(opts, apps, exts, targets, emit)
 	}
 
 	// Language packages and distro packages are checked against OSV.dev —
@@ -484,6 +463,36 @@ func Execute(ctx context.Context, opts Options, emit func(Event)) (*report.Resul
 	result.Summarize()
 	emit(Event{Kind: EvDone, Result: result})
 	return result, nil
+}
+
+// addExtensionTargets converts browser extensions into scan targets and
+// appends them to targets. An extension whose name matches an installed
+// app is not scanned — its NVD CPE would be ambiguous. It returns the
+// extended targets and the extension targets themselves, whose count feeds
+// ExtensionsScanned.
+func addExtensionTargets(opts Options, apps []inventory.App, exts []extensions.Extension, targets []Target, emit func(Event)) ([]Target, []Target) {
+	if opts.Inventory == nil {
+		emit(Event{Kind: EvPhase, Text: "Enumerating browser extensions…"})
+		exts = extensions.List()
+	}
+	if len(exts) == 0 {
+		return targets, nil
+	}
+	appNames := make(map[string]bool, len(apps))
+	for _, a := range apps {
+		appNames[strings.ToLower(strings.TrimSpace(a.Name))] = true
+	}
+	extTargets, extCollided := BuildExtensionTargets(exts, appNames)
+	emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: found %d browser extension(s)%s", len(exts), extensionBreakdown(exts))})
+	if len(extCollided) > 0 {
+		emit(Event{Kind: EvNote, Text: fmt.Sprintf("note: %d extension(s) not scanned — their name matches an installed app, so the NVD CPE would be ambiguous", len(extCollided))})
+		if opts.Verbose {
+			for _, e := range extCollided {
+				emit(Event{Kind: EvNote, Text: fmt.Sprintf("  - %s (%s %s)", e.Name, e.Browser, e.Version)})
+			}
+		}
+	}
+	return append(targets, extTargets...), extTargets
 }
 
 // enumerateInventory builds the application inventory and the browser
