@@ -403,9 +403,12 @@ func TestBuildFindingCarriesSource(t *testing.T) {
 	// The finding names the manager that installed the software, so
 	// remediation can turn it into the exact upgrade command.
 	cve := nvd.CVE{ID: "CVE-2026-0001"}
-	f := BuildFinding("openssl@3", "3.5.1", "homebrew", false, cve, "<3.5.2")
+	f := BuildFinding("openssl@3", "3.5.1", "homebrew", "/opt/homebrew/Cellar/openssl@3/3.5.1", false, cve, "<3.5.2")
 	if f.Source != "homebrew" {
 		t.Fatalf("Source = %q, want homebrew", f.Source)
+	}
+	if f.Path != "/opt/homebrew/Cellar/openssl@3/3.5.1" {
+		t.Fatalf("Path = %q, want the Cellar location", f.Path)
 	}
 	if f.CVEID != "CVE-2026-0001" || f.App != "openssl@3" {
 		t.Fatalf("finding = %+v", f)

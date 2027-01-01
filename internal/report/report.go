@@ -33,7 +33,12 @@ type Finding struct {
 	Source string `json:"source,omitempty"`
 	// Extension marks findings whose target is a browser extension rather
 	// than an application.
-	Extension     bool     `json:"extension,omitempty"`
+	Extension bool `json:"extension,omitempty"`
+	// Path is where the target lives — the app bundle or package location,
+	// or the lock/manifest file for repository dependencies — so the
+	// SARIF output can point each result at it. Empty when the inventory
+	// has no location for the target.
+	Path          string   `json:"path,omitempty"`
 	CVEID         string   `json:"cveId"`
 	Severity      string   `json:"severity"`
 	Score         float64  `json:"score"`
@@ -143,12 +148,13 @@ type RiskAssessment struct {
 }
 
 // buildFinding converts an NVD CVE that matched a target into a Finding.
-func BuildFinding(app, appVersion, source string, extension bool, cve nvd.CVE, affectedRange string) Finding {
+func BuildFinding(app, appVersion, source, path string, extension bool, cve nvd.CVE, affectedRange string) Finding {
 	metric := bestMetric(cve)
 	return Finding{
 		App:           app,
 		AppVersion:    appVersion,
 		Source:        source,
+		Path:          path,
 		Extension:     extension,
 		CVEID:         cve.ID,
 		Severity:      metric.Severity,

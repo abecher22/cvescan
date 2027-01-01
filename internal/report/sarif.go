@@ -111,7 +111,10 @@ func sarifRuleFor(f Finding) sarifRule {
 
 // sarifResultFor renders one finding. The SARIF level mirrors the severity
 // band: CRITICAL and HIGH are errors, MEDIUM a warning, LOW and unrated
-// findings notes.
+// findings notes. Every result carries a physical location — code scanning
+// platforms reject results without one (GitHub: GH1001) — pointing at the
+// target the finding affects, or at the app itself when no location is
+// known.
 func sarifResultFor(f Finding) sarifResult {
 	level := "note"
 	switch f.Severity {
@@ -158,11 +161,24 @@ func sarifResultFor(f Finding) sarifResult {
 		props["epss"] = f.EPSS
 	}
 
+	// The artifact location: the target's path when the inventory
+	// knows it, the app name otherwise (the OS itself and browser
+	// extensions have no on-disk location).
+	uri := f.Path
+	if uri == "" {
+		uri = f.App
+	}
+
 	return sarifResult{
 		RuleID:     f.CVEID,
 		Level:      level,
 		Message:    sarifMessage{Text: msg.String()},
 		Properties: props,
+		Locations: []sarifLocation{{
+			PhysicalLocation: &sarifPhysicalLocation{
+				ArtifactLocation: sarifArtifactLocation{URI: uri},
+			},
+		}},
 	}
 }
 
@@ -227,11 +243,27 @@ type sarifMessage struct {
 	Text string `json:"text"`
 }
 
+// sarifLocation, sarifPhysicalLocation, and sarifArtifactLocation are the
+// minimal physical location GitHub code scanning requires on every result:
+// an artifact URI pointing at where the affected target lives.
+type sarifLocation struct {
+	PhysicalLocation *sarifPhysicalLocation `json:"physicalLocation,omitempty"`
+}
+
+type sarifPhysicalLocation struct {
+	ArtifactLocation sarifArtifactLocation `json:"artifactLocation"`
+}
+
+type sarifArtifactLocation struct {
+	URI string `json:"uri"`
+}
+
 type sarifResult struct {
-	RuleID     string         `json:"ruleId"`
-	Level      string         `json:"level"`
-	Message    sarifMessage   `json:"message"`
-	Properties map[string]any `json:"properties,omitempty"`
+	RuleID     string          `json:"ruleId"`
+	Level      string          `json:"level"`
+	Message    sarifMessage    `json:"message"`
+	Properties map[string]any  `json:"properties,omitempty"`
+	Locations  []sarifLocation `json:"locations,omitempty"`
 }
 
 // sarifInvocation records one execution of the tool. SARIF hangs the

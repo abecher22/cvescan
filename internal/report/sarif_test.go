@@ -28,6 +28,7 @@ func TestWriteSARIF(t *testing.T) {
 		sarifFinding("Docker", "4.36", "CVE-3", "MEDIUM", 4.3),
 		sarifFinding("Firefox", "133", "CVE-4", "LOW", 3.1),
 	}}
+	r.Findings[0].Path = "/System/Applications/Safari.app"
 	r.Summarize()
 
 	var buf bytes.Buffer
@@ -62,6 +63,13 @@ func TestWriteSARIF(t *testing.T) {
 				Properties struct {
 					SecuritySeverity string `json:"security-severity"`
 				} `json:"properties"`
+				Locations []struct {
+					PhysicalLocation *struct {
+						ArtifactLocation struct {
+							URI string `json:"uri"`
+						} `json:"artifactLocation"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
 			} `json:"results"`
 		} `json:"runs"`
 	}
@@ -127,6 +135,19 @@ func TestWriteSARIF(t *testing.T) {
 	msg := run.Results[0].Message.Text
 	if !strings.Contains(msg, "Safari 26.1") || !strings.Contains(msg, "CVE-1") || !strings.Contains(msg, "(<26.1)") {
 		t.Errorf("message = %q", msg)
+	}
+	// Every result carries a physical location: the target's path when
+	// the inventory knows it, the app name otherwise — code scanning
+	// platforms reject results without a location.
+	if len(run.Results[0].Locations) != 1 ||
+		run.Results[0].Locations[0].PhysicalLocation == nil ||
+		run.Results[0].Locations[0].PhysicalLocation.ArtifactLocation.URI != "/System/Applications/Safari.app" {
+		t.Fatalf("Safari location = %+v, want the app bundle path", run.Results[0].Locations)
+	}
+	if len(run.Results[1].Locations) != 1 ||
+		run.Results[1].Locations[0].PhysicalLocation == nil ||
+		run.Results[1].Locations[0].PhysicalLocation.ArtifactLocation.URI != "Chrome" {
+		t.Fatalf("Chrome location = %+v, want the app name fallback", run.Results[1].Locations)
 	}
 }
 

@@ -1084,7 +1084,7 @@ func scanTarget(ctx context.Context, client *nvd.Client, t Target, verbose bool)
 	var findings []report.Finding
 	for _, cve := range cves {
 		if affected, rng := match.ConfigurationsAffect(cve.Configurations, prod, installed); affected {
-			findings = append(findings, report.BuildFinding(t.Name, t.Version, t.Source, t.Extension, cve, rng))
+			findings = append(findings, report.BuildFinding(t.Name, t.Version, t.Source, t.Path, t.Extension, cve, rng))
 		}
 	}
 	return outcome{findings: findings, cpeTitle: title}, nil
@@ -1163,6 +1163,7 @@ func osvFinding(t Target, v osv.Vuln) report.Finding {
 		App:           t.Name,
 		AppVersion:    version,
 		Source:        t.Source,
+		Path:          t.Path,
 		CVEID:         v.CVEAlias(),
 		Severity:      info.Severity,
 		Score:         info.Score,
@@ -1258,5 +1259,6 @@ func repoTarget(dep repo.Dependency) Target {
 		Version:   dep.Version,
 		Ecosystem: dep.Ecosystem,
 		Source:    dep.Ecosystem,
+		Path:      dep.File,
 	}
 }

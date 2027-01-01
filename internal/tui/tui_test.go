@@ -678,7 +678,7 @@ func TestBuildFindingPopulatesExtendedFields(t *testing.T) {
 			}},
 		},
 	}
-	f := report.BuildFinding("Safari", "18.0", "", false, cve, "<18.1")
+	f := report.BuildFinding("Safari", "18.0", "", "/System/Applications/Safari.app", false, cve, "<18.1")
 	if f.CVEID != "CVE-2026-9999" || f.Score != 9.1 || f.Severity != "CRITICAL" {
 		t.Fatalf("basic fields: %+v", f)
 	}
