@@ -124,7 +124,7 @@ runs:
           ${TIMEOUT:+--timeout "$TIMEOUT"} \
           $EXTRA_ARGS \
           > "$RUNNER_TEMP/cvescan.sarif" \
-          2> >(tee "$RUNNER_TEMP/cvescan.log") || code=$?
+          2> >(tee "$RUNNER_TEMP/cvescan.log" >&2) || code=$?
         echo "exit=$code" >> "$GITHUB_OUTPUT"
         {
           echo "## cvescan"
