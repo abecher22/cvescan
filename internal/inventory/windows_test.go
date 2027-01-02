@@ -39,7 +39,7 @@ func TestReadAppFromKey(t *testing.T) {
 	// Create a mock registry key for testing
 	// Note: This is a simplified test that doesn't actually access the registry
 	// In a real scenario, we would need to mock the registry.Key interface
-	
+
 	// Test that the function handles empty keys gracefully
 	// We can't easily mock registry.Key without interfaces, so we'll test the logic
 	// by checking that the function signature is correct
@@ -231,7 +231,7 @@ func TestParseScoopList(t *testing.T) {
 func TestRegistryCache(t *testing.T) {
 	// Test that caching works
 	cache := &registryCache{}
-	
+
 	// Initially not cached
 	if cache.cached {
 		t.Error("Cache should start as not cached")
@@ -262,7 +262,7 @@ func TestRegistryCache(t *testing.T) {
 func TestGetExeVersion(t *testing.T) {
 	// Create a temporary directory with a fake executable
 	tmpDir := t.TempDir()
-	
+
 	// Create a fake executable file
 	exePath := filepath.Join(tmpDir, "test.exe")
 	err := os.WriteFile(exePath, []byte("dummy"), 0o755)

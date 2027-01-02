@@ -116,7 +116,7 @@ func ListApplications(ctx context.Context) ([]App, error) {
 // queryUninstallKey queries a registry key for uninstall entries using the native Windows registry API.
 func queryUninstallKey(ctx context.Context, rootKey registry.Key, keyPath string) ([]App, error) {
 	log.Printf("windows: querying registry key %s\\%s\n", rootKey, keyPath)
-	
+
 	key, err := registry.OpenKey(rootKey, keyPath, registry.QUERY_VALUE|registry.ENUMERATE_SUB_KEYS)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open registry key %s\\%s: %w", rootKey, keyPath, err)
@@ -400,10 +400,10 @@ func DiskApplications(ctx context.Context, known map[string]bool) ([]App, error)
 			}
 
 			path := filepath.Join(dir, name)
-			
+
 			// Try to get version from executable
 			version := getExeVersion(ctx, path)
-			
+
 			apps = append(apps, App{
 				Name:    name,
 				Version: version,
@@ -435,7 +435,7 @@ func getExeVersion(ctx context.Context, dir string) string {
 		if e.IsDir() {
 			continue
 		}
-		
+
 		name := e.Name()
 		if !strings.HasSuffix(strings.ToLower(name), ".exe") {
 			continue
@@ -444,9 +444,9 @@ func getExeVersion(ctx context.Context, dir string) string {
 		// Try to get version using PowerShell
 		path := filepath.Join(dir, name)
 		cmd := exec.CommandContext(ctx, "powershell", "-Command",
-			fmt.Sprintf("(Get-Item '%s').VersionInfo.FileVersion", 
+			fmt.Sprintf("(Get-Item '%s').VersionInfo.FileVersion",
 				strings.ReplaceAll(path, "'", "''")))
-		
+
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
@@ -484,7 +484,7 @@ func listApplicationsWinget(ctx context.Context) ([]App, error) {
 func parseWingetList(output string) []App {
 	var apps []App
 	lines := strings.Split(output, "\n")
-	
+
 	// Skip header lines (usually first 2-3 lines)
 	startIdx := 0
 	for i, line := range lines {
@@ -508,7 +508,7 @@ func parseWingetList(output string) []App {
 
 		name := fields[0]
 		version := ""
-		
+
 		// Try to find version field (usually the 3rd field)
 		if len(fields) >= 3 {
 			version = fields[2]
