@@ -467,23 +467,24 @@ baselines and issue tracking, see [Scheduled scans in CI](#scheduled-scans-in-ci
 ## Scheduled scans in CI
 
 `.github/workflows/scan.yml` turns a repository into an always-on
-watcher: every Monday at 06:00 UTC it runs `cvescan` against the runner,
-uploads the SARIF to GitHub code scanning, and keeps the JSON result as an
-artifact that becomes the next run's `--diff` baseline. When the diff finds
-new CVEs, the workflow opens — or updates — a single tracked issue. It can
-also be triggered on demand with `workflow_dispatch`.
+watcher: every Monday at 06:00 UTC it runs `cvescan --repo . --prod`
+against the repository's pinned dependencies, uploads the SARIF to GitHub
+code scanning, and keeps the JSON result as an artifact that becomes the
+next run's `--diff` baseline. When the diff finds new CVEs, the workflow
+opens — or updates — a single tracked issue. It can also be triggered on
+demand with `workflow_dispatch`.
 
 The workflow is self-contained: it installs `cvescan` from the latest
 release of the repository it lives in, so copying `scan.yml` into any
-repository is enough to watch that repository's runners. Set an optional
-`NVD_API_KEY` repository secret to lift NVD rate limits; without it the
-scan still runs, just with the unauthenticated quota.
+repository is enough to watch that repository's pinned dependencies. Set an
+optional `NVD_API_KEY` repository secret to lift NVD rate limits; without
+it the scan still runs, just with the unauthenticated quota.
 
 | Step | What it does |
 | --- | --- |
 | Install cvescan | Downloads the latest release tarball for `ubuntu-latest` |
 | Fetch previous scan baseline | Downloads the newest `cvescan-scan` artifact from the previous `scan.yml` run |
-| Scan | `cvescan --json [--diff <baseline>] --fail-on high`, recording the exit code |
+| Scan | `cvescan --json [--diff <baseline>] --repo . --prod --fail-on high`, recording the exit code |
 | Render SARIF | `cvescan --load last --sarif` re-reports the saved result — no second scan |
 | Upload SARIF | `github/codeql-action/upload-sarif@v3` feeds code scanning |
 | Upload scan artifact | Saves the JSON result with 90-day retention as next week's baseline |
@@ -530,21 +531,25 @@ jobs:
   cve-scan:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: abecher22/cvescan/action@v1
         with:
           api-key: ${{ secrets.NVD_API_KEY }}  # optional; lifts the NVD rate limit
-          fail-on: high                         # optional; gates the build
-          args: --no-os --no-extensions         # optional; extra flags
+          fail-on: high                        # optional; gates the build
+          prod: "true"                         # optional; skip development dependencies
 ```
 
 The action installs cvescan from the latest release of this repository —
-it never builds the checked-out source — so it works in any repository
-without a checkout step. It runs the scan headless with `--sarif`, uploads
-the document to GitHub code scanning, and re-exits with the scan's code,
-so `fail-on` reddens the run the same way it does in `scan.yml`.
+it never builds the checked-out source — so it works in any repository,
+including forks; the workflow just has to check the repository out first.
+It scans the repository's pinned dependencies headless with `--sarif`,
+uploads the document to GitHub code scanning, and re-exits with the scan's
+code, so `fail-on` reddens the run the same way it does in `scan.yml`.
 
 | Input | Default | What it does |
 | --- | --- | --- |
+| `repo` | `.` | Directory to scan, relative to the workspace root (or absolute) |
+| `prod` | `false` | Set `"true"` to skip development and test dependencies |
 | `api-key` | *(empty)* | NVD API key; 16 workers instead of 4 |
 | `fail-on` | *(empty)* | Gate threshold: `critical`, `high`, `medium`, or `low` |
 | `timeout` | *(empty)* | Per-request HTTP timeout (Go duration; default 90s) |

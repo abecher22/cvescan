@@ -1,9 +1,9 @@
-# Weekly scheduled scan: cvescan watches the runner's software inventory,
-# uploads SARIF to GitHub code scanning, and keeps its JSON result as an
-# artifact that becomes the next run's --diff baseline. When the diff finds
-# new CVEs, it opens (or updates) a single tracked issue. The first run has
-# no baseline: it establishes one and stays quiet. See "Scheduled scans in
-# CI" in the README.
+# Weekly scheduled scan: cvescan watches the repository's pinned
+# dependencies (--repo . --prod), uploads SARIF to GitHub code scanning, and
+# keeps its JSON result as an artifact that becomes the next run's --diff
+# baseline. When the diff finds new CVEs, it opens (or updates) a single
+# tracked issue. The first run has no baseline: it establishes one and stays
+# quiet. See "Scheduled scans in CI" in the README.
 name: scan
 
 on:
@@ -68,7 +68,7 @@ jobs:
             baseline+=(--diff "$RUNNER_TEMP/baseline/scan.json")
           fi
           code=0
-          cvescan --json "${baseline[@]}" --no-os --no-extensions --fail-on high \
+          cvescan --json "${baseline[@]}" --repo . --prod --fail-on high \
             >"$RUNNER_TEMP/scan.json" 2>"$RUNNER_TEMP/scan.log" \
             || code=$?
           echo "exit=$code" >> "$GITHUB_OUTPUT"
@@ -146,7 +146,7 @@ jobs:
               echo "⚠️ $kev_count finding(s) moved into CISA's Known Exploited Vulnerabilities catalog between the two scans."
             fi
             echo
-            echo "Gate: \`--fail-on high\` (scan exit code $exit_code)."
+            echo "Gate: \`--fail-on high\` on the repository's pinned dependencies (\`--repo . --prod\`, scan exit code $exit_code)."
             echo
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > "$body"

@@ -5,15 +5,17 @@
 # source, so this validates the action's wiring and the release pipeline's
 # health, not this repository's Go code.
 #
-# The matrix covers both scan paths and both install paths:
-#   - ubuntu-latest: a dpkg package (git) — the OSV distro path
-#   - macos-latest: a system app (Safari) — the NVD CPE path
+# The matrix covers both install paths and both input branches:
+#   - ubuntu-latest: the linux artifact, the prod input
+#   - macos-latest: the darwin artifact, default inputs
 #   - ubuntu-latest (pinned tag): the version-input branch of the install
 #     step — keep the tag in sync with the newest release as they land
 #
-# There is deliberately no --fail-on gate: a real finding on a public
-# runner would turn PRs red, and the point of this workflow is that the
-# action installs, scans, and uploads — not that the runners are clean.
+# Every job scans this repository's own pinned dependencies (the action's
+# default: --repo . — here, Go modules via OSV). There is deliberately no
+# --fail-on gate: the point of this workflow is that the action installs,
+# scans, and uploads — this repository's dependency health is watched by
+# the weekly scan.yml instead.
 
 name: action (e2e)
 
@@ -38,16 +40,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: ubuntu (latest)
+          - name: ubuntu (latest, prod)
             os: ubuntu-latest
-            args: --no-os --no-extensions --apps git
-          - name: macos (NVD path)
+            prod: "true"
+          - name: macos (darwin path)
             os: macos-latest
-            args: --no-os --no-extensions --apps safari
           # Bump to the newest release tag as new releases land.
           - name: ubuntu (pinned tag)
             os: ubuntu-latest
-            args: --no-os --no-extensions --apps git
             version: v0.14.0
     steps:
       - name: Checkout
@@ -56,5 +56,5 @@ jobs:
       - name: Run the action
         uses: ./action
         with:
-          args: ${{ matrix.args }}
+          prod: ${{ matrix.prod }}
           version: ${{ matrix.version }}

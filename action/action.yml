@@ -1,11 +1,14 @@
 # First-party GitHub Action for cvescan.
 #
-# Composite action: installs a cvescan release, scans the runner's installed
-# software headlessly with --sarif, optionally gates the build with
-# --fail-on, and uploads the SARIF 2.1.0 document to GitHub code scanning.
+# Composite action: installs a cvescan release, scans the checked-out
+# repository's pinned dependencies headlessly with --sarif, optionally gates
+# the build with --fail-on, and uploads the SARIF 2.1.0 document to GitHub
+# code scanning.
 #
 # It downloads the prebuilt release — it never builds the checked-out source
-# — so it works in any repository, including forks, with no checkout step.
+# — so it works in any repository, including forks. The workflow must check
+# the repository out first (e.g. actions/checkout); the scan targets the
+# repo input, defaulting to the workspace root.
 #
 # The workflow that uses it needs:
 #
@@ -16,10 +19,23 @@
 name: cvescan
 
 description: >-
-  Scan the runner for known CVEs with cvescan, optionally gate the build
-  with --fail-on, and upload SARIF 2.1.0 to GitHub code scanning.
+  Scan a checked-out repository for known CVEs in its pinned dependencies
+  with cvescan, optionally gate the build with --fail-on, and upload SARIF
+  2.1.0 to GitHub code scanning.
 
 inputs:
+  repo:
+    description: >-
+      Directory to scan, relative to the workspace root (or absolute).
+      Defaults to the workspace root — the checked-out repository.
+    required: false
+    default: "."
+  prod:
+    description: >-
+      Set to "true" to scan production dependencies only: development and
+      test dependencies pinned by the repository's manifests are skipped.
+    required: false
+    default: "false"
   api-key:
     description: >-
       NVD API key. With one, cvescan runs 16 workers against the
@@ -41,9 +57,8 @@ inputs:
     default: ""
   args:
     description: >-
-      Extra cvescan flags, space-separated — e.g. "--no-os --no-extensions"
-      to skip the operating system and browser extensions, or "--apps
-      docker,git" to scan a subset of the installed software.
+      Extra cvescan flags, space-separated, appended to the scan command —
+      e.g. "--workers 8" to raise the worker count.
     required: false
     default: ""
   version:
@@ -112,14 +127,37 @@ runs:
         NVD_API_KEY: ${{ inputs.api-key || env.NVD_API_KEY }}
         FAIL_ON: ${{ inputs.fail-on }}
         TIMEOUT: ${{ inputs.timeout }}
+        REPO: ${{ inputs.repo }}
+        PROD: ${{ inputs.prod }}
         EXTRA_ARGS: ${{ inputs.args }}
       run: |
         set -uo pipefail
         # Each composite step gets its own shell, so put the install step's
         # binary back on PATH.
         export PATH="$RUNNER_TEMP:$PATH"
+        repo="${REPO:-.}"
+        case "$repo" in
+        /*)
+          repo_path="$repo"
+          ;;
+        *)
+          repo_path="$GITHUB_WORKSPACE/$repo"
+          ;;
+        esac
+        if [ ! -d "$repo_path" ]; then
+          echo "cvescan: repository directory not found: $repo_path" >&2
+          echo "::error::repository directory not found: $repo_path — the workflow must check out the repository (e.g. actions/checkout) before using this action"
+          echo "exit=1" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+        prod_args=()
+        if [ "${PROD:-false}" = "true" ]; then
+          prod_args+=(--prod)
+        fi
         code=0
         cvescan --sarif \
+          --repo "$repo_path" \
+          ${prod_args[@]+"${prod_args[@]}"} \
           ${FAIL_ON:+--fail-on "$FAIL_ON"} \
           ${TIMEOUT:+--timeout "$TIMEOUT"} \
           $EXTRA_ARGS \
