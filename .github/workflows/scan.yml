@@ -59,7 +59,6 @@ jobs:
           fi
 
       - name: Scan
-        timeout-minutes: 10
         id: scan
         run: |
           set -uo pipefail
@@ -146,7 +145,7 @@ jobs:
               echo "⚠️ $kev_count finding(s) moved into CISA's Known Exploited Vulnerabilities catalog between the two scans."
             fi
             echo
-            echo "Gate: `--fail-on high` (scan exit code $exit_code)."
+            echo "Gate: \`--fail-on high\` (scan exit code $exit_code)."
             echo
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > "$body"
