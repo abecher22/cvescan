@@ -1,0 +1,5 @@
+# Keep line endings consistent on every platform: text files are stored with
+# LF in the repo and checked out with LF everywhere. Without this, Git for
+# Windows checks files out with CRLF (its default) and `gofmt -l` flags every
+# file in CI.
+* text=auto eol=lf
