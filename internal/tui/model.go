@@ -5,12 +5,13 @@ package tui
 
 import (
 	"context"
+	"image/color"
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	"charm.land/lipgloss/v2"
 
 	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/inventory"
@@ -77,7 +78,7 @@ var aiClient = remediate.NewClient()
 func SetAIClient(c *remediate.Client) { aiClient = c }
 
 // severityColor maps a CVSS qualitative band to its table color.
-func severityColor(severity string) lipgloss.Color {
+func severityColor(severity string) color.Color {
 	switch strings.ToUpper(severity) {
 	case "CRITICAL":
 		return lipgloss.Color("#ff5faf")
@@ -264,17 +265,23 @@ type aiResultMsg struct {
 func newTUIModel(initial *report.Result) tuiModel {
 	ti := textinput.New()
 	ti.Prompt = "/"
-	ti.PromptStyle = lipgloss.NewStyle().Foreground(tuiAccent)
+	tiSt := textinput.DefaultStyles(true)
+	tiSt.Focused.Prompt = lipgloss.NewStyle().Foreground(tuiAccent)
+	ti.SetStyles(tiSt)
 	ti.Placeholder = "filter by CVE, app, or severity"
 
 	sfi := textinput.New()
 	sfi.Prompt = "/"
-	sfi.PromptStyle = lipgloss.NewStyle().Foreground(tuiAccent)
+	sfiSt := textinput.DefaultStyles(true)
+	sfiSt.Focused.Prompt = lipgloss.NewStyle().Foreground(tuiAccent)
+	sfi.SetStyles(sfiSt)
 	sfi.Placeholder = "filter by name, version, or browser"
 
 	ari := textinput.New()
 	ari.Prompt = "ack "
-	ari.PromptStyle = lipgloss.NewStyle().Foreground(tuiAccent)
+	ariSt := textinput.DefaultStyles(true)
+	ariSt.Focused.Prompt = lipgloss.NewStyle().Foreground(tuiAccent)
+	ari.SetStyles(ariSt)
 	ari.Placeholder = "reason (optional — enter skips it)"
 
 	m := tuiModel{filter: ti, swFilter: sfi, ackReason: ari, swSortKey: "name"}

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 
 	"github.com/abecher22/cvescan/internal/inventory"
 	"github.com/abecher22/cvescan/internal/version"

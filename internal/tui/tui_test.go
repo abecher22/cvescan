@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/abecher22/cvescan/internal/ack"
@@ -117,7 +117,7 @@ func TestRescanRestartsScan(t *testing.T) {
 	// A loaded result has no live feed; R starts one.
 	m := newTUIModel(&report.Result{Findings: sampleFindings(), OSVersion: "26.1"})
 	m.width, m.height = 120, 40
-	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: 'R', Text: "R"})
 	m = updated.(tuiModel)
 	if cmd == nil {
 		t.Fatal("expected a rearm command after rescan")
@@ -160,10 +160,10 @@ func TestRescanCancelsPreviousRun(t *testing.T) {
 
 	m := newTUIModel(nil)
 	m.width, m.height = 120, 40
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'R', Text: "R"})
 	m = updated.(tuiModel)
 	// R again restarts: the first run's context is cancelled.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'R', Text: "R"})
 	m = updated.(tuiModel)
 	if m.scanSeq != 2 {
 		t.Fatalf("scanSeq = %d, want 2", m.scanSeq)
@@ -217,7 +217,7 @@ func TestOpenDetailShowsRuleTips(t *testing.T) {
 	if len(m.ruleTips) == 0 {
 		t.Fatal("expected rule tips")
 	}
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "Recommendations") {
 		t.Fatalf("view missing Recommendations:\n%s", view)
 	}
@@ -234,7 +234,7 @@ func TestOpenDetailShowsUpgradeCommand(t *testing.T) {
 	m.width, m.height = 100, 40
 	m.mode = tuiDetail
 	m.openDetail()
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "Upgrade with: brew upgrade openssl@3") {
 		t.Fatalf("view missing the upgrade command:\n%s", view)
 	}
@@ -278,7 +278,7 @@ func TestAskAIPopulatesTips(t *testing.T) {
 	if len(m.aiTips) != 1 {
 		t.Fatalf("aiTips = %v", m.aiTips)
 	}
-	if !strings.Contains(m.View(), "AI suggestions") {
+	if !strings.Contains(m.View().Content, "AI suggestions") {
 		t.Fatal("expected AI suggestions section in view")
 	}
 }
@@ -300,13 +300,13 @@ func TestDetailLinkNavigationOpensURL(t *testing.T) {
 		t.Fatalf("links=%v idx=%d", m.detailLinks, m.linkIdx)
 	}
 
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m = updated.(tuiModel)
 	if m.linkIdx != 1 {
 		t.Fatalf("after tab: linkIdx=%d", m.linkIdx)
 	}
 
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updated.(tuiModel)
 	if len(opened) != 1 || opened[0] != "https://example.org/2" {
 		t.Fatalf("opened = %v", opened)
@@ -342,7 +342,7 @@ func TestViewMarksKEVFindings(t *testing.T) {
 		{App: "Safari", AppVersion: "18.0", CVEID: "CVE-2", Severity: "HIGH", Score: 7.5},
 	}})
 	m.width, m.height = 120, 40
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "⚡") {
 		t.Fatalf("view missing the KEV marker:\n%s", view)
 	}
@@ -356,12 +356,12 @@ func TestCtrlCQuitsFromEveryPane(t *testing.T) {
 
 	m.mode = tuiDetail
 	m.openDetail()
-	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC}); cmd == nil {
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}); cmd == nil {
 		t.Fatal("expected ctrl+c to quit from the detail pane")
 	}
 
 	m.mode = tuiHelp
-	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC}); cmd == nil {
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}); cmd == nil {
 		t.Fatal("expected ctrl+c to quit from the help pane")
 	}
 }
@@ -408,7 +408,7 @@ func TestViewOrdersRowsBySeverity(t *testing.T) {
 	m.width, m.height = 120, 40
 	report.SortFindings(m.findings)
 	m.rebuildRows()
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	crit := strings.Index(view, "CVE-2026-0001")
 	high := strings.Index(view, "CVE-2026-0003")
 	med := strings.Index(view, "CVE-2026-0002")
@@ -467,7 +467,7 @@ func TestDateOnly(t *testing.T) {
 func TestViewRendersTable(t *testing.T) {
 	m := newTUIModel(&report.Result{Findings: sampleFindings(), OSVersion: "26.1"})
 	m.width, m.height = 120, 40
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "CVE-2026-0001") || !strings.Contains(view, "Safari") {
 		t.Fatalf("view missing findings:\n%s", view)
 	}
@@ -476,7 +476,7 @@ func TestViewRendersTable(t *testing.T) {
 func TestHeaderShowsLogoAndVersion(t *testing.T) {
 	m := newTUIModel(&report.Result{Findings: sampleFindings()})
 	m.width, m.height = 120, 40
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "_______") {
 		t.Fatalf("header missing logo:\n%s", view)
 	}
@@ -492,7 +492,7 @@ func TestHeaderShowsLogoAndVersion(t *testing.T) {
 func TestHeaderNarrowFallback(t *testing.T) {
 	m := newTUIModel(&report.Result{Findings: sampleFindings()})
 	m.width, m.height = 40, 24
-	view := m.View()
+	view := m.View().Content
 	if strings.Contains(view, "_______") {
 		t.Fatalf("narrow header should fall back to the one-line title:\n%s", view)
 	}
@@ -511,7 +511,7 @@ func TestHeaderNarrowFallback(t *testing.T) {
 func TestHeaderShowsRiskScore(t *testing.T) {
 	m := newTUIModel(&report.Result{Findings: sampleFindings()})
 	m.width, m.height = 120, 40
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "SYSTEM RISK") {
 		t.Fatalf("header missing risk label:\n%s", view)
 	}
@@ -524,7 +524,7 @@ func TestHeaderShowsRiskScore(t *testing.T) {
 func TestHeaderShowsSeverityCounts(t *testing.T) {
 	m := newTUIModel(&report.Result{Findings: sampleFindings()})
 	m.width, m.height = 120, 40
-	view := m.View()
+	view := m.View().Content
 	// Under the score, the tally counts the two sample findings and breaks
 	// them down by band: one CRITICAL (1C), one MEDIUM (1M).
 	if !strings.Contains(view, "2 CVEs") || !strings.Contains(view, "1C") || !strings.Contains(view, "1M") {
@@ -570,7 +570,7 @@ func TestHeaderRiskPendingScan(t *testing.T) {
 	// A scan in flight with no findings yet has no score to show.
 	m := newTUIModel(nil)
 	m.width, m.height = 120, 40
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "SYSTEM RISK") || !strings.Contains(view, "—/100") {
 		t.Fatalf("header missing pending risk:\n%s", view)
 	}
@@ -588,12 +588,12 @@ func TestHeaderRiskUpdatesWhileStreaming(t *testing.T) {
 	m = updated.(tuiModel)
 	// The readout reflects the findings confirmed so far, before the scan
 	// ends.
-	if !strings.Contains(m.View(), "98/100") {
-		t.Fatalf("header risk not updated while streaming:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "98/100") {
+		t.Fatalf("header risk not updated while streaming:\n%s", m.View().Content)
 	}
 	// The tally counts the findings confirmed so far, too.
-	if !strings.Contains(m.View(), "1 CVE") {
-		t.Fatalf("header tally not updated while streaming:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "1 CVE") {
+		t.Fatalf("header tally not updated while streaming:\n%s", m.View().Content)
 	}
 }
 
@@ -618,7 +618,7 @@ func TestBodyHeightFollowsHeader(t *testing.T) {
 func TestKeyQuit(t *testing.T) {
 	m := newTUIModel(&report.Result{Findings: sampleFindings()})
 	m.width, m.height = 80, 24
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	if cmd == nil {
 		t.Fatal("expected quit command")
 	}
@@ -767,7 +767,7 @@ func TestSoftwareScreenLifecycle(t *testing.T) {
 	m.width, m.height = 120, 40
 
 	// s opens the screen and starts the (async) enumeration.
-	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
 	m = updated.(tuiModel)
 	if m.mode != tuiSoftware {
 		t.Fatalf("mode after s = %v", m.mode)
@@ -775,7 +775,7 @@ func TestSoftwareScreenLifecycle(t *testing.T) {
 	if !m.swLoading || cmd == nil {
 		t.Fatalf("expected enumeration to start: loading=%v cmd=%v", m.swLoading, cmd != nil)
 	}
-	if !strings.Contains(m.View(), "enumerating") {
+	if !strings.Contains(m.View().Content, "enumerating") {
 		t.Fatal("expected loading state in view")
 	}
 
@@ -787,19 +787,19 @@ func TestSoftwareScreenLifecycle(t *testing.T) {
 	}
 
 	// Re-entering the screen is instant (the list is cached).
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
 	m = updated.(tuiModel)
 	if m.mode != tuiScan {
 		t.Fatalf("mode after second s = %v", m.mode)
 	}
-	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	updated, cmd = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
 	m = updated.(tuiModel)
 	if m.mode != tuiSoftware || cmd != nil || m.swLoading {
 		t.Fatalf("re-enter: mode=%v cmd=%v loading=%v", m.mode, cmd != nil, m.swLoading)
 	}
 
 	// esc goes back to the findings screen.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = updated.(tuiModel)
 	if m.mode != tuiScan {
 		t.Fatalf("mode after esc = %v", m.mode)
@@ -814,7 +814,7 @@ func TestSoftwareScreenKeys(t *testing.T) {
 	m.rebuildSwRows()
 
 	key := func(r rune) {
-		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		updated, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = updated.(tuiModel)
 	}
 
@@ -873,7 +873,7 @@ func TestSoftwareScreenRenders(t *testing.T) {
 	m.mode = tuiSoftware
 	m.rebuildSwRows()
 
-	view := m.View()
+	view := ansi.Strip(m.View().Content)
 	for _, want := range []string{
 		"NAME", "VERSION", "INSTALLED", "TYPE", "BROWSER",
 		"uBlock Origin", "Chrome", "application", "extension",
@@ -969,7 +969,7 @@ func TestSoftwareScreenRescansWithR(t *testing.T) {
 	m.mode = tuiSoftware
 	m.rebuildSwRows()
 
-	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: 'R', Text: "R"})
 	m = updated.(tuiModel)
 	if cmd == nil || !m.swLoading {
 		t.Fatalf("cmd=%v loading=%v", cmd != nil, m.swLoading)
@@ -1005,7 +1005,7 @@ func TestRescanKeepsSoftwareList(t *testing.T) {
 
 	// The CVE rescan has its own lifecycle and leaves the software list
 	// cached.
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'R', Text: "R"})
 	m = updated.(tuiModel)
 	if len(m.software) != 4 || m.swLoading {
 		t.Fatalf("software=%d loading=%v", len(m.software), m.swLoading)
@@ -1069,7 +1069,7 @@ func TestFindingsScreenSortKeys(t *testing.T) {
 	m.rebuildRows()
 
 	key := func(r rune) {
-		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		updated, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = updated.(tuiModel)
 	}
 
@@ -1122,7 +1122,7 @@ func TestSortKeyDoesNotHijackDetails(t *testing.T) {
 	m.width, m.height = 120, 40
 	m.rebuildRows()
 
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
 	m = updated.(tuiModel)
 	if m.mode != tuiDetail {
 		t.Fatalf("mode after d = %v, want detail", m.mode)
@@ -1170,23 +1170,23 @@ func TestResumePrompt(t *testing.T) {
 	m.width, m.height = 120, 40
 
 	// r offers the resume when a checkpoint exists.
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	m = updated.(tuiModel)
 	if !m.resumePrompt || !strings.Contains(m.note, "resume") {
 		t.Fatalf("after r: prompt=%v note=%q", m.resumePrompt, m.note)
 	}
 
 	// Anything other than y cancels the prompt.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
 	m = updated.(tuiModel)
 	if m.resumePrompt {
 		t.Fatal("n should cancel the resume prompt")
 	}
 
 	// r again, then y: the scan restarts with Resume set.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	m = updated.(tuiModel)
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	m = updated.(tuiModel)
 	select {
 	case opts := <-started:
@@ -1205,7 +1205,7 @@ func TestResumeWithoutCheckpoint(t *testing.T) {
 
 	m := newTUIModel(nil)
 	m.width, m.height = 120, 40
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	m = updated.(tuiModel)
 	if m.resumePrompt {
 		t.Fatal("r must not prompt when no checkpoint exists")
@@ -1274,7 +1274,7 @@ func TestAcknowledgeFlow(t *testing.T) {
 	m := newTUIModel(&report.Result{Findings: sampleFindings()})
 	m.width, m.height = 100, 40
 
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	m = updated.(tuiModel)
 	if !m.ackPrompt {
 		t.Fatal("x should open the acknowledgement prompt")
@@ -1283,9 +1283,9 @@ func TestAcknowledgeFlow(t *testing.T) {
 		t.Fatalf("prompt = %q, want the CVE id", m.ackReason.Prompt)
 	}
 
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("no")})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'n', Text: "no"})
 	m = updated.(tuiModel)
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updated.(tuiModel)
 
 	if m.ackPrompt {
@@ -1318,9 +1318,9 @@ func TestAcknowledgePromptCancel(t *testing.T) {
 
 	m := newTUIModel(&report.Result{Findings: sampleFindings()})
 	m.width, m.height = 100, 40
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	m = updated.(tuiModel)
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = updated.(tuiModel)
 
 	if called {
@@ -1348,9 +1348,9 @@ func TestAcknowledgeWriteFailureIsANote(t *testing.T) {
 
 	m := newTUIModel(&report.Result{Findings: sampleFindings()})
 	m.width, m.height = 100, 40
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	m = updated.(tuiModel)
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updated.(tuiModel)
 
 	if !strings.Contains(m.note, "acknowledge failed") {
@@ -1378,7 +1378,7 @@ func TestUnacknowledgeFlow(t *testing.T) {
 	m.width, m.height = 100, 40
 	m.acks = []ack.Entry{{CVE: f.CVEID, App: f.App}}
 
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	m = updated.(tuiModel)
 
 	if removedCVE != "CVE-2026-0001" || removedApp != "Safari" {
@@ -1414,17 +1414,17 @@ func TestAcknowledgeFromDetailPane(t *testing.T) {
 	m.width, m.height = 100, 40
 	m.mode = tuiDetail
 	m.openDetail()
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	m = updated.(tuiModel)
 	if !m.ackPrompt {
 		t.Fatal("x should open the prompt from the detail pane")
 	}
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ok")})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "ok"})
 	m = updated.(tuiModel)
 	if m.ackReason.Value() != "ok" {
 		t.Fatalf("the prompt should keep typed keys, value = %q", m.ackReason.Value())
 	}
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updated.(tuiModel)
 	if len(added) != 1 || added[0].CVE != "CVE-2026-0001" || added[0].Reason != "ok" {
 		t.Fatalf("added = %+v, want the selected finding with its reason", added)
@@ -1459,7 +1459,7 @@ func TestViewMarksAcknowledged(t *testing.T) {
 	f.Acknowledged = true
 	m := newTUIModel(&report.Result{Findings: []report.Finding{f}})
 	m.width, m.height = 120, 40
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "✓") {
 		t.Fatalf("view missing the acked marker:\n%s", view)
 	}
@@ -1518,12 +1518,12 @@ func TestFixScreenRenderNavigateAndYank(t *testing.T) {
 	m.width, m.height = 120, 40
 
 	// Pressing F opens the fix screen with deduplicated commands and summary.
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("F")})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'F', Text: "F"})
 	m = updated.(tuiModel)
 	if m.mode != tuiFix {
 		t.Fatalf("mode = %v, want tuiFix", m.mode)
 	}
-	view := m.View()
+	view := m.View().Content
 	for _, want := range []string{
 		"brew upgrade openssl@3",
 		"pip install --upgrade requests",
@@ -1540,16 +1540,16 @@ func TestFixScreenRenderNavigateAndYank(t *testing.T) {
 	}
 
 	// Move down to the second command and yank it.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 	m = updated.(tuiModel)
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	m = updated.(tuiModel)
 	if len(copied) != 1 || copied[0] != "pip install --upgrade requests" {
 		t.Fatalf("yank single = %q, want pip command", copied)
 	}
 
 	// Y yanks all commands, one per line.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Y")})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'Y', Text: "Y"})
 	m = updated.(tuiModel)
 	wantAll := "brew upgrade openssl@3\npip install --upgrade requests"
 	if len(copied) != 2 || copied[1] != wantAll {
@@ -1557,26 +1557,26 @@ func TestFixScreenRenderNavigateAndYank(t *testing.T) {
 	}
 
 	// Enter filters the findings list to the selected command's app.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updated.(tuiModel)
 	if m.mode != tuiScan || m.filterText != "requests" || len(m.rows) != 1 {
 		t.Fatalf("after enter: mode=%v filter=%q rows=%d", m.mode, m.filterText, len(m.rows))
 	}
 
 	// F opens fix again, ? opens help from fix and returns to fix, esc goes back.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("F")})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'F', Text: "F"})
 	m = updated.(tuiModel)
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	m = updated.(tuiModel)
 	if m.mode != tuiHelp || m.helpFrom != tuiFix {
 		t.Fatalf("help from fix: mode=%v helpFrom=%v", m.mode, m.helpFrom)
 	}
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = updated.(tuiModel)
 	if m.mode != tuiFix {
 		t.Fatalf("esc from help: mode=%v, want tuiFix", m.mode)
 	}
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = updated.(tuiModel)
 	if m.mode != tuiScan {
 		t.Fatalf("esc from fix: mode=%v, want tuiScan", m.mode)
@@ -1587,16 +1587,16 @@ func TestFixScreenEmptyStates(t *testing.T) {
 	// No findings yet while scanning.
 	m := newTUIModel(nil)
 	m.width, m.height = 100, 30
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("F")})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'F', Text: "F"})
 	m = updated.(tuiModel)
-	if !strings.Contains(m.View(), "scanning for findings") {
-		t.Fatalf("scanning view:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "scanning for findings") {
+		t.Fatalf("scanning view:\n%s", m.View().Content)
 	}
 
 	// Finished scan with no findings.
 	m.scanDone = true
-	if !strings.Contains(m.View(), "nothing to upgrade") {
-		t.Fatalf("empty findings view:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "nothing to upgrade") {
+		t.Fatalf("empty findings view:\n%s", m.View().Content)
 	}
 
 	// Only unmanaged findings.
@@ -1604,9 +1604,9 @@ func TestFixScreenEmptyStates(t *testing.T) {
 		{App: "Safari", CVEID: "CVE-1", Severity: "HIGH", Score: 7.5},
 	}})
 	m.width, m.height = 100, 30
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("F")})
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'F', Text: "F"})
 	m = updated.(tuiModel)
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "no package-manager upgrade commands apply") ||
 		!strings.Contains(view, "0 of 1 active finding") {
 		t.Fatalf("unmanaged-only fix view:\n%s", view)

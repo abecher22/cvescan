@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/inventory"
@@ -123,9 +123,9 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.filter.Width = max(8, m.width-4)
-		m.swFilter.Width = max(8, m.width-4)
-		m.ackReason.Width = max(8, m.width-4)
+		m.filter.SetWidth(max(8, m.width-4))
+		m.swFilter.SetWidth(max(8, m.width-4))
+		m.ackReason.SetWidth(max(8, m.width-4))
 		if m.mode == tuiDetail && len(m.rows) > 0 && m.nav.cursor < len(m.rows) {
 			m.refreshDetail(false)
 		}
@@ -204,7 +204,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	}
 	return m, nil
@@ -214,7 +214,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // Key handling
 // ---------------------------------------------------------------------------
 
-func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m tuiModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// The acknowledgement reason prompt owns every key until answered,
 	// from the list and the detail pane alike — it is checked before the
 	// pane dispatch so the prompt keeps the keys in both.
@@ -253,7 +253,7 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m.handleListKey(msg)
 }
 
-func (m tuiModel) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m tuiModel) handleListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
@@ -324,7 +324,7 @@ func (m tuiModel) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // answerResumePrompt is the resume confirmation, which owns every key until
 // it is answered: y resumes the interrupted scan from its checkpoint, q
 // quits, and anything else cancels.
-func (m tuiModel) answerResumePrompt(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m tuiModel) answerResumePrompt(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	m.resumePrompt = false
 	switch msg.String() {
 	case "y", "Y":
@@ -365,7 +365,7 @@ func (m tuiModel) toggleAcknowledge() (tea.Model, tea.Cmd) {
 // handleAckPromptKey feeds the reason prompt: enter acknowledges the
 // selected finding with the reason typed, esc cancels, ctrl+c quits, and
 // every other key goes to the input.
-func (m tuiModel) handleAckPromptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m tuiModel) handleAckPromptKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
 		return m, tea.Quit
@@ -459,7 +459,7 @@ func (m *tuiModel) setSort(key string) {
 
 // handleIntroKey skips the intro banner: q quits, any other key advances
 // to the main screen.
-func (m tuiModel) handleIntroKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m tuiModel) handleIntroKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
@@ -473,7 +473,7 @@ func (m *tuiModel) endIntro() {
 	m.mode = tuiScan
 }
 
-func (m tuiModel) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m tuiModel) handleDetailKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
 		return m, tea.Quit
@@ -529,7 +529,7 @@ func (m tuiModel) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.detail.HalfPageDown()
 	case "ctrl+u":
 		m.detail.HalfPageUp()
-	case "pgdown", " ":
+	case "pgdown", "space":
 		m.detail.PageDown()
 	case "pgup":
 		m.detail.PageUp()
@@ -603,7 +603,7 @@ func (m tuiModel) requestAI() (tea.Model, tea.Cmd) {
 	}
 }
 
-func (m tuiModel) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m tuiModel) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		m.filtering = false
@@ -693,7 +693,7 @@ func (m tuiModel) softwareRescan() (tea.Model, tea.Cmd) {
 	return m, m.startSoftwareEnum()
 }
 
-func (m tuiModel) handleSoftwareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m tuiModel) handleSoftwareKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.swFiltering {
 		return m.handleSwFilterKey(msg)
 	}
@@ -747,7 +747,7 @@ func (m tuiModel) handleSoftwareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m tuiModel) handleSwFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m tuiModel) handleSwFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		m.swFiltering = false

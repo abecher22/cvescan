@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/abecher22/cvescan/internal/remediate"
 )
@@ -40,7 +40,7 @@ func (m tuiModel) enterFix() (tea.Model, tea.Cmd) {
 }
 
 // handleFixKey processes keys while the upgrade commands screen is open.
-func (m tuiModel) handleFixKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m tuiModel) handleFixKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit

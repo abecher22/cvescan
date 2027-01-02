@@ -10,19 +10,24 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/abecher22/cvescan/internal/report"
 	"github.com/abecher22/cvescan/internal/version"
 )
 
-func (m tuiModel) View() string {
+func (m tuiModel) View() tea.View {
 	if m.width == 0 || m.height == 0 {
-		return "starting…"
+		v := tea.NewView("starting…")
+		v.AltScreen = true
+		return v
 	}
 	if m.mode == tuiIntro {
-		return m.renderIntroScreen()
+		v := tea.NewView(m.renderIntroScreen())
+		v.AltScreen = true
+		return v
 	}
 
 	header := m.renderHeader()
@@ -50,12 +55,14 @@ func (m tuiModel) View() string {
 		bodyLines = bodyLines[:m.bodyHeight()]
 	}
 
-	return lipgloss.JoinVertical(lipgloss.Left,
+	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left,
 		header,
 		strings.Join(bodyLines, "\n"),
 		m.renderStatus(),
 		m.renderFooter(),
-	)
+	))
+	v.AltScreen = true
+	return v
 }
 
 func (m tuiModel) renderHeader() string {
@@ -113,7 +120,7 @@ func (m tuiModel) renderHeader() string {
 		}
 		lines = append(lines, title)
 	}
-	return tuiHeaderBoxStyle.Width(m.width - 2).Render(strings.Join(lines, "\n"))
+	return tuiHeaderBoxStyle.Width(m.width).Render(strings.Join(lines, "\n"))
 }
 
 // maxLineWidth is the widest visible line of lines.

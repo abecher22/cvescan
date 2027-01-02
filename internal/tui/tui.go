@@ -24,7 +24,7 @@ import (
 	"context"
 	"fmt"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/abecher22/cvescan/internal/report"
 	"github.com/abecher22/cvescan/internal/scan"
@@ -68,7 +68,7 @@ func Run(ctx context.Context, opts scan.Options, initial *report.Result) (*repor
 		m.note = fmt.Sprintf("warning: the acknowledgement list could not be read: %v", ackErr)
 	}
 
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m)
 	final, err := p.Run()
 	if err != nil {
 		return nil, err

@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/viewport"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/viewport"
+	"charm.land/lipgloss/v2"
 
 	"github.com/abecher22/cvescan/internal/ack"
 	"github.com/abecher22/cvescan/internal/remediate"
@@ -31,7 +31,7 @@ func (m *tuiModel) openDetail() {
 	if tips, ok := aiClient.Cached(f); ok {
 		m.aiTips = tips
 	}
-	m.detail = viewport.New(max(20, m.width-4), m.bodyHeight())
+	m.detail = viewport.New(viewport.WithWidth(max(20, m.width-4)), viewport.WithHeight(m.bodyHeight()))
 	m.refreshDetail(false)
 }
 
@@ -55,9 +55,9 @@ func (m *tuiModel) refreshDetail(scrollToLink bool) {
 		}
 	}
 	content, linkLine := detailContent(f, w, m.linkIdx, m.ruleTips, m.aiTips, ackNote)
-	y := m.detail.YOffset
-	m.detail.Width = w
-	m.detail.Height = m.bodyHeight()
+	y := m.detail.YOffset()
+	m.detail.SetWidth(w)
+	m.detail.SetHeight(m.bodyHeight())
 	m.detail.SetContent(content)
 	if scrollToLink && linkLine >= 0 {
 		bh := m.bodyHeight()

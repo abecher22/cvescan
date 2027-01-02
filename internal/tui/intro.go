@@ -7,12 +7,13 @@ package tui
 
 import (
 	"fmt"
+	"image/color"
 	"math"
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -98,7 +99,7 @@ func (m tuiModel) introTotal() int {
 
 // introColor returns the rainbow color at phase p (which wraps): a
 // full-saturation HSV sweep rendered as hex.
-func introColor(p float64) lipgloss.Color {
+func introColor(p float64) color.Color {
 	h := (p - math.Floor(p)) * 6 // wrap the phase into [0,6)
 	f := h - math.Floor(h)
 	const s, v = 1.0, 1.0 // full saturation and value: a pure rainbow

@@ -1,12 +1,15 @@
 package tui
 
 import (
+	"fmt"
+	"image/color"
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/abecher22/cvescan/internal/report"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func introModel() tuiModel {
@@ -18,7 +21,7 @@ func introModel() tuiModel {
 
 func TestIntroScreenRenders(t *testing.T) {
 	m := introModel()
-	view := m.View()
+	view := ansi.Strip(m.View().Content)
 	if !strings.Contains(view, introHint) {
 		t.Fatalf("intro missing skip hint:\n%s", view)
 	}
@@ -59,13 +62,13 @@ func TestIntroAdvancesOnItsOwn(t *testing.T) {
 
 func TestIntroSkipKeys(t *testing.T) {
 	m := introModel()
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	if m2 := updated.(tuiModel); m2.mode != tuiScan {
 		t.Fatalf("skip key: mode=%v", m2.mode)
 	}
 	// q still quits during the intro.
 	m = introModel()
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	if cmd == nil {
 		t.Fatal("q should quit during the intro")
 	}
@@ -80,7 +83,7 @@ func TestIntroTaglineTypesOut(t *testing.T) {
 		if m.mode != tuiIntro {
 			t.Fatal("intro ended before the tagline finished typing")
 		}
-		if strings.Contains(m.View(), introTagline) {
+		if strings.Contains(m.View().Content, introTagline) {
 			found = true
 			break
 		}
@@ -96,7 +99,7 @@ func TestIntroNarrowFallback(t *testing.T) {
 	if m.introFits() {
 		t.Fatal("logo should not fit at width 40")
 	}
-	view := m.View()
+	view := m.View().Content
 	if strings.Contains(view, "_______") {
 		t.Fatalf("narrow intro should not show the full logo:\n%s", view)
 	}
@@ -108,7 +111,7 @@ func TestIntroNarrowFallback(t *testing.T) {
 func TestIntroShowsScanProgress(t *testing.T) {
 	m := introModel()
 	m.note = "scanning 3/199 — Docker"
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "scanning 3/199") {
 		t.Fatalf("intro missing scan progress:\n%s", view)
 	}
@@ -119,14 +122,20 @@ func TestIntroShowsScanProgress(t *testing.T) {
 }
 
 func TestIntroColor(t *testing.T) {
-	c := string(introColor(0.0))
+	c := introColorHex(introColor(0.0))
 	if !strings.HasPrefix(c, "#") || len(c) != 7 {
 		t.Fatalf("introColor(0) = %q", c)
 	}
 	// The phase wraps, so 0.25 and 1.25 are the same color.
-	if introColor(0.25) != introColor(1.25) {
+	if introColorHex(introColor(0.25)) != introColorHex(introColor(1.25)) {
 		t.Fatal("introColor should wrap")
 	}
+}
+
+// introColorHex renders a color.Color as a #rrggbb string for assertions.
+func introColorHex(c color.Color) string {
+	r, g, b, _ := c.RGBA()
+	return fmt.Sprintf("#%02x%02x%02x", r>>8, g>>8, b>>8)
 }
 
 func TestRunOpensWithIntro(t *testing.T) {
