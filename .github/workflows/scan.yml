@@ -59,6 +59,7 @@ jobs:
           fi
 
       - name: Scan
+        timeout-minutes: 10
         id: scan
         run: |
           set -uo pipefail
