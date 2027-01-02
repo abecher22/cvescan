@@ -134,7 +134,9 @@ func queryUninstallKey(ctx context.Context, rootKey registry.Key, keyPath string
 	log.Printf("windows: found %d subkeys in %s\\%s\n", len(subKeyNames), rootKey, keyPath)
 
 	for _, subKeyName := range subKeyNames {
-		subKey, err := key.OpenSubKey(subKeyName, registry.QUERY_VALUE)
+		// Open the subkey using the full path
+		subKeyPath := keyPath + "\\" + subKeyName
+		subKey, err := registry.OpenKey(rootKey, subKeyPath, registry.QUERY_VALUE)
 		if err != nil {
 			// Skip keys that can't be accessed
 			continue
@@ -166,10 +168,10 @@ func readAppFromKey(key registry.Key) (App, error) {
 	}
 
 	// Read the version
-	version, _, err := key.GetStringValue("DisplayVersion")
+	versionStr, _, err := key.GetStringValue("DisplayVersion")
 	if err != nil {
 		// Version might not exist, that's ok
-		version = ""
+		versionStr = ""
 	}
 
 	// Read the install location
@@ -179,11 +181,11 @@ func readAppFromKey(key registry.Key) (App, error) {
 		installLocation = ""
 	}
 
-	log.Printf("windows: found application %s version %s\n", name, version)
+	log.Printf("windows: found application %s version %s\n", name, versionStr)
 
 	return App{
 		Name:    name,
-		Version: version.Normalize(strings.TrimSpace(version)),
+		Version: version.Normalize(strings.TrimSpace(versionStr)),
 		Path:    installLocation,
 		Source:  "registry",
 	}, nil
