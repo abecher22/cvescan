@@ -20,8 +20,10 @@ import (
 // The image files the inventory keeps. A container layer stores its paths
 // without a leading slash. The usrmerge location is tracked because Debian
 // and Ubuntu ship /etc/os-release as a symlink to /usr/lib/os-release. The
-// rpm database paths are tracked so an rpm image can be recognized — and
-// reported as not yet parseable — rather than silently reported clean.
+// rpm database paths are tracked so an rpm image is inventoried like any
+// other: RHEL 8 and earlier keep the database in a Berkeley DB file, RHEL
+// 9 and later in a SQLite database whose write-ahead log — when the image
+// carries a non-empty one — holds pages that replace the database file's.
 const (
 	osReleasePath         = "etc/os-release"
 	usrmergeOSReleasePath = "usr/lib/os-release"
@@ -29,6 +31,7 @@ const (
 	legacyDpkgStatusPath  = "etc/dpkg/status"
 	rpmPackagesPath       = "var/lib/rpm/Packages"     // RHEL 8 and earlier: a Berkeley DB file
 	rpmSQLitePath         = "var/lib/rpm/rpmdb.sqlite" // RHEL 9 and later: a SQLite database
+	rpmSQLiteWALPath      = "var/lib/rpm/rpmdb.sqlite-wal"
 	apkInstalledPath      = "lib/apk/db/installed"
 )
 
@@ -40,6 +43,7 @@ var trackedFiles = map[string]bool{
 	legacyDpkgStatusPath:  true,
 	rpmPackagesPath:       true,
 	rpmSQLitePath:         true,
+	rpmSQLiteWALPath:      true,
 	apkInstalledPath:      true,
 }
 
@@ -69,10 +73,9 @@ type Info struct {
 	// OSPretty is the image's human-readable product name (its
 	// PRETTY_NAME); empty when os-release carries none.
 	OSPretty string
-	// PkgDB names the package database the image carries: "dpkg" or "apk".
-	// Empty when the image has none — Inventory then reports an error, so a
-	// returned Info always has one. An rpm image reports an error instead,
-	// because its database format is not yet parsed.
+	// PkgDB names the package database the image carries: "dpkg", "apk",
+	// or "rpm". Empty when the image has none — Inventory then reports an
+	// error, so a returned Info always has one.
 	PkgDB string
 	// Packages is the image's installed packages, sorted by name.
 	Packages []Pkg
@@ -80,8 +83,8 @@ type Info struct {
 
 // Pkg is one package of an image's package database.
 type Pkg struct {
-	// Source names the package database the package came from ("dpkg" or
-	// "apk").
+	// Source names the package database the package came from ("dpkg",
+	// "apk", or "rpm").
 	Source string
 	// Name is the package name as the database records it.
 	Name string
@@ -191,9 +194,7 @@ func resolveLink(files map[string][]byte, links map[string]string, name string) 
 
 // buildInfo turns the tracked files a layer walk kept into the inventory.
 // The package database wins over the os-release identity: an image without
-// one is not scannable, whatever its /etc/os-release claims. An image whose
-// only database is an rpm one is recognized and reported as not yet
-// parseable, rather than silently reported clean.
+// one is not scannable, whatever its /etc/os-release claims.
 func buildInfo(ref Ref, digest string, files map[string][]byte) (*Info, error) {
 	info := &Info{
 		Ref:       ref.String(),
@@ -206,6 +207,7 @@ func buildInfo(ref Ref, digest string, files map[string][]byte) (*Info, error) {
 	hasRpm := len(files[rpmPackagesPath]) > 0 || len(files[rpmSQLitePath]) > 0
 
 	var pkgs []Pkg
+	var err error
 	switch {
 	case hasDpkg:
 		data := files[dpkgStatusPath]
@@ -218,14 +220,22 @@ func buildInfo(ref Ref, digest string, files map[string][]byte) (*Info, error) {
 		info.PkgDB = "apk"
 		pkgs = parseApkInstalled(string(files[apkInstalledPath]))
 	case hasRpm:
-		// The image's package database is an rpm one: a Berkeley DB file on
-		// RHEL 8 and earlier, a SQLite database on RHEL 9 and later. cvescan
-		// does not yet parse either format; say so instead of scanning
-		// nothing and reporting clean.
-		return nil, errors.New("the image's package database is an rpm database (Berkeley DB or SQLite), which cvescan does not yet parse — dpkg (Debian/Ubuntu) and apk (Alpine) images are supported")
+		// The image's package database is an rpm one: a SQLite database on
+		// RHEL 9 and later, a Berkeley DB hash file on RHEL 8 and earlier.
+		// An image that carries both (an in-place upgrade) keeps the newer
+		// database's record.
+		info.PkgDB = "rpm"
+		if len(files[rpmSQLitePath]) > 0 {
+			pkgs, err = parseRpmSQLite(files[rpmSQLitePath], files[rpmSQLiteWALPath])
+		} else {
+			pkgs, err = parseRpmBDB(files[rpmPackagesPath])
+		}
+		if err != nil {
+			return nil, fmt.Errorf("parsing the image's rpm database: %w", err)
+		}
 	}
 	if info.PkgDB == "" {
-		return nil, errors.New("the image carries no package database cvescan reads (dpkg or apk; rpm images are not yet supported)")
+		return nil, errors.New("the image carries no package database cvescan reads (dpkg, apk, or rpm)")
 	}
 	sort.Slice(pkgs, func(i, j int) bool {
 		return strings.ToLower(pkgs[i].Name) < strings.ToLower(pkgs[j].Name)

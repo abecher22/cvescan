@@ -667,16 +667,16 @@ topmost occurrence of `/etc/os-release` and of the package database, so a
 later layer that updates the distro or its packages is the one read. Layer
 blobs are pulled as plain gzip (or zstd) tars over HTTPS.
 
-cvescan reads two package databases, the ones the common base images use:
+cvescan reads three package databases, the ones the common base images use:
 
 - **dpkg** (`/var/lib/dpkg/status`) — Debian and Ubuntu images.
 - **apk** (`/lib/apk/db/installed`) — Alpine images.
-
-RHEL, CentOS, and Fedora images keep their package database in a Berkeley DB
-file (`/var/lib/rpm/Packages`, RHEL 8 and earlier) or a SQLite database
-(`/var/lib/rpm/rpmdb.sqlite`, RHEL 9 and later). cvescan recognizes those but
-does not yet parse the format, so an rpm-based image reports that clearly
-rather than scanning nothing and looking clean.
+- **rpm** — RHEL, CentOS, Rocky, and Fedora images. RHEL 8 and earlier keep
+  their package database in a Berkeley DB hash file
+  (`/var/lib/rpm/Packages`), RHEL 9 and later in a SQLite database
+  (`/var/lib/rpm/rpmdb.sqlite`), read with the write-ahead log's committed
+  pages when the image carries a non-empty one; an image that carries both
+  databases — an in-place upgrade — keeps the newer one's record.
 
 Authentication follows what the registry asks for: an anonymous pull when the
 registry allows it, and a bearer token otherwise — with the credentials
