@@ -43,6 +43,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Check formatting
+        shell: bash
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
