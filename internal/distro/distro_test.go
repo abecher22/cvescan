@@ -2,13 +2,15 @@ package distro
 
 import "testing"
 
+type ecosystemCase struct {
+	name    string
+	content string
+	want    string
+	wantOK  bool
+}
+
 func TestEcosystem(t *testing.T) {
-	cases := []struct {
-		name    string
-		content string
-		want    string
-		wantOK  bool
-	}{
+	cases := []ecosystemCase{
 		{
 			name:    "debian bookworm",
 			content: "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nID=debian\nVERSION_ID=\"12\"\n",
@@ -39,21 +41,6 @@ func TestEcosystem(t *testing.T) {
 			want:    "Debian:12",
 			wantOK:  true,
 		},
-		// Releases OSV does not cover fall back to NVD rather than
-		// silently reporting clean: the API answers queries for them
-		// with zero results, not an error.
-		{
-			name:    "debian squeeze predates OSV coverage",
-			content: "ID=debian\nVERSION_ID=\"6\"\n",
-			want:    "",
-			wantOK:  false,
-		},
-		{
-			name:    "ubuntu interim release is not covered",
-			content: "ID=ubuntu\nVERSION_ID=\"25.04\"\n",
-			want:    "",
-			wantOK:  false,
-		},
 		{
 			name:    "alpine stable",
 			content: "ID=alpine\nVERSION_ID=\"3.19\"\n",
@@ -78,6 +65,27 @@ HOME_URL="https://alpinelinux.org/"`,
 			content: "ID=alpine\nVERSION_ID=\"3.20.10\"\n",
 			want:    "Alpine:v3.20",
 			wantOK:  true,
+		},
+	}
+	runEcosystemCases(t, cases)
+}
+
+func TestEcosystemUncovered(t *testing.T) {
+	cases := []ecosystemCase{
+		// Releases OSV does not cover fall back to NVD rather than
+		// silently reporting clean: the API answers queries for them
+		// with zero results, not an error.
+		{
+			name:    "debian squeeze predates OSV coverage",
+			content: "ID=debian\nVERSION_ID=\"6\"\n",
+			want:    "",
+			wantOK:  false,
+		},
+		{
+			name:    "ubuntu interim release is not covered",
+			content: "ID=ubuntu\nVERSION_ID=\"25.04\"\n",
+			want:    "",
+			wantOK:  false,
 		},
 		{
 			name:    "alpine old release is not covered",
@@ -123,6 +131,11 @@ HOME_URL="https://alpinelinux.org/"`,
 			wantOK:  false,
 		},
 	}
+	runEcosystemCases(t, cases)
+}
+
+func runEcosystemCases(t *testing.T, cases []ecosystemCase) {
+	t.Helper()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := Ecosystem(tc.content)

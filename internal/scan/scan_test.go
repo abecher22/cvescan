@@ -102,9 +102,14 @@ func TestExecuteRoutesLanguagePackagesToOSV(t *testing.T) {
 		return outcome{}, nil
 	})
 
-	var queried []string
+	var (
+		mu      sync.Mutex
+		queried []string
+	)
 	stubOSVQueries(t, func(_ context.Context, _ *osv.Client, ecosystem, name, version string) ([]osv.Vuln, error) {
+		mu.Lock()
 		queried = append(queried, ecosystem+":"+name+"@"+version)
+		mu.Unlock()
 		return []osv.Vuln{{ID: "GHSA-x", Aliases: []string{"CVE-2024-9"},
 			Severity: []osv.Severity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}},
 			Affected: []osv.Affected{{Package: osv.AffectedPackage{Name: name, Ecosystem: ecosystem},
@@ -959,9 +964,14 @@ func TestExecuteRoutesDistroPackagesToOSV(t *testing.T) {
 		return outcome{}, nil
 	})
 
-	var queried []string
+	var (
+		mu      sync.Mutex
+		queried []string
+	)
 	stubOSVQueries(t, func(_ context.Context, _ *osv.Client, ecosystem, name, version string) ([]osv.Vuln, error) {
+		mu.Lock()
 		queried = append(queried, ecosystem+":"+name+"@"+version)
+		mu.Unlock()
 		// Distro records carry their CVE through upstream, not aliases.
 		return []osv.Vuln{{ID: "DEBIAN-CVE-2024-1", Upstream: []string{"CVE-2024-1"},
 			Severity: []osv.Severity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}}}}, nil

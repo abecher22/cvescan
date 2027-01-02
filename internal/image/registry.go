@@ -158,7 +158,7 @@ func (c *Client) fetchManifest(ctx context.Context, reference string) (*manifest
 			return nil, "", fmt.Errorf("fetching the manifest: %w", err)
 		}
 		body, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if err != nil {
 			return nil, "", fmt.Errorf("reading the manifest: %w", err)
 		}
@@ -195,7 +195,7 @@ func (c *Client) authenticate(ctx context.Context) error {
 		return fmt.Errorf("contacting the registry: %w", err)
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return nil
@@ -235,7 +235,7 @@ func (c *Client) authenticate(ctx context.Context) error {
 			return fmt.Errorf("fetching the pull token: %w", err)
 		}
 		tbody, err := io.ReadAll(io.LimitReader(tresp.Body, 1<<20))
-		tresp.Body.Close()
+		_ = tresp.Body.Close()
 		if err != nil {
 			return fmt.Errorf("reading the token: %w", err)
 		}
@@ -278,8 +278,8 @@ func (c *Client) openBlob(ctx context.Context, digest string) (io.ReadCloser, er
 		return nil, fmt.Errorf("pulling the layer: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
-		resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("the registry answered %d for the layer %s", resp.StatusCode, digest)
 	}
 	return resp.Body, nil

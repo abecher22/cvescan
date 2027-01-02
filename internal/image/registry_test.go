@@ -222,6 +222,14 @@ func newFakeRegistry(t *testing.T, demandToken bool) *fakeRegistry {
 	return fr
 }
 
+// record writes the stub's answer to the response; a failed answer write is
+// a test failure, not registry behaviour to exercise.
+func (fr *fakeRegistry) record(w http.ResponseWriter, data []byte) {
+	if _, err := w.Write(data); err != nil {
+		fr.t.Errorf("writing the registry answer: %v", err)
+	}
+}
+
 func (fr *fakeRegistry) handle(w http.ResponseWriter, r *http.Request) {
 	fr.t.Helper()
 	switch {
@@ -230,14 +238,14 @@ func (fr *fakeRegistry) handle(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("WWW-Authenticate",
 				fmt.Sprintf(`Bearer realm="%s/token",service="test-registry"`, fr.srv.URL))
 			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprint(w, `{"errors":[{"code":"UNAUTHORIZED"}]}`)
+			fr.record(w, []byte(`{"errors":[{"code":"UNAUTHORIZED"}]}`))
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{"version":"2.0"}`)
+		fr.record(w, []byte(`{"version":"2.0"}`))
 	case r.URL.Path == "/token":
 		fr.tokenScope = r.URL.Query().Get("scope")
-		fmt.Fprint(w, `{"token":"tok-123"}`)
+		fr.record(w, []byte(`{"token":"tok-123"}`))
 	case r.URL.Path == "/v2/library/alpine/manifests/3.20":
 		if !fr.checkAuth(w, r) {
 			return
@@ -252,13 +260,13 @@ func (fr *fakeRegistry) handle(w http.ResponseWriter, r *http.Request) {
 			arch = "amd64"
 		}
 		w.Header().Set("Content-Type", mediaTypeDockerManifestList)
-		w.Write(manifestList(childEntry("sha256:child", arch), childEntry("sha256:win", "amd64")))
+		fr.record(w, manifestList(childEntry("sha256:child", arch), childEntry("sha256:win", "amd64")))
 	case strings.HasPrefix(r.URL.Path, "/v2/library/alpine/manifests/"):
 		if !fr.checkAuth(w, r) {
 			return
 		}
 		w.Header().Set("Content-Type", mediaTypeDockerManifest)
-		w.Write(fr.childBody)
+		fr.record(w, fr.childBody)
 	case strings.HasPrefix(r.URL.Path, "/v2/library/alpine/blobs/"):
 		if !fr.checkAuth(w, r) {
 			return
@@ -270,7 +278,7 @@ func (fr *fakeRegistry) handle(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		w.Write(blob)
+		fr.record(w, blob)
 	default:
 		fr.t.Errorf("unexpected registry request %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)

@@ -133,7 +133,9 @@ func inventoryRef(ctx context.Context, client *Client, ref Ref) (*Info, error) {
 			return nil, fmt.Errorf("pulling the layer %s: %w", layer.Digest, err)
 		}
 		err = walkLayer(r, files, links)
-		r.Close()
+		if cerr := r.Close(); err == nil {
+			err = cerr
+		}
 		if err != nil {
 			return nil, fmt.Errorf("reading the layer %s: %w", layer.Digest, err)
 		}
@@ -256,13 +258,14 @@ func walkLayer(r io.Reader, files map[string][]byte, links map[string]string) er
 		return fmt.Errorf("reading the layer header: %w", err)
 	}
 	in := io.MultiReader(bytes.NewReader(hdr), r)
+	var closer io.Closer
 	switch {
 	case hdr[0] == 0x1f && hdr[1] == 0x8b:
 		gz, err := gzip.NewReader(in)
 		if err != nil {
 			return fmt.Errorf("the layer is not gzip: %w", err)
 		}
-		defer gz.Close()
+		closer = gz
 		in = gz
 	case hdr[0] == 0x28 && hdr[1] == 0xb5 && hdr[2] == 0x2f && hdr[3] == 0xfd:
 		zr, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(1))
@@ -273,7 +276,13 @@ func walkLayer(r io.Reader, files map[string][]byte, links map[string]string) er
 		in = zr
 	}
 
-	return walkTar(in, files, links)
+	err := walkTar(in, files, links)
+	if closer != nil {
+		if cerr := closer.Close(); err == nil {
+			err = cerr
+		}
+	}
+	return err
 }
 
 // walkTar walks the layer's tar entries and records the tracked files,

@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/abecher22/cvescan/internal/image"
@@ -50,9 +51,14 @@ func TestExecuteImageScanOSVDistro(t *testing.T) {
 		return outcome{}, nil
 	})
 
-	var queried []string
+	var (
+		mu      sync.Mutex
+		queried []string
+	)
 	stubOSVQueries(t, func(_ context.Context, _ *osv.Client, ecosystem, name, version string) ([]osv.Vuln, error) {
+		mu.Lock()
 		queried = append(queried, ecosystem+":"+name+"@"+version)
+		mu.Unlock()
 		if name == "curl" {
 			return []osv.Vuln{{ID: "DEBIAN-CVE-2024-1", Upstream: []string{"CVE-2024-1"},
 				Severity: []osv.Severity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}}}}, nil
@@ -127,9 +133,14 @@ func TestExecuteImageScanNVDFallback(t *testing.T) {
 		image.Pkg{Source: "dpkg", Name: "curl", Version: "7.88.1", PackageVersion: "7.88.1-10.fc40", SourceName: "curl"},
 	), nil)
 
-	var scanned []string
+	var (
+		mu      sync.Mutex
+		scanned []string
+	)
 	stubScanTargets(t, func(_ context.Context, _ *nvd.Client, tg Target, _ bool) (outcome, error) {
+		mu.Lock()
 		scanned = append(scanned, tg.Name)
+		mu.Unlock()
 		return outcome{findings: []report.Finding{{
 			App:        tg.Name,
 			AppVersion: tg.Version,
@@ -140,7 +151,9 @@ func TestExecuteImageScanNVDFallback(t *testing.T) {
 
 	var osvCalls int
 	stubOSVQueries(t, func(_ context.Context, _ *osv.Client, _, _, _ string) ([]osv.Vuln, error) {
+		mu.Lock()
 		osvCalls++
+		mu.Unlock()
 		t.Error("an uncovered distro's package must not take the OSV path")
 		return nil, nil
 	})
@@ -181,9 +194,14 @@ func TestExecuteImageScanAppsFilter(t *testing.T) {
 		image.Pkg{Source: "dpkg", Name: "openssl", Version: "3.0.15", PackageVersion: "3:3.0.15-1~deb12u1", SourceName: "openssl"},
 	), nil)
 
-	var queried []string
+	var (
+		mu      sync.Mutex
+		queried []string
+	)
 	stubOSVQueries(t, func(_ context.Context, _ *osv.Client, _, name, _ string) ([]osv.Vuln, error) {
+		mu.Lock()
 		queried = append(queried, name)
+		mu.Unlock()
 		return nil, nil
 	})
 	stubIntel(t, intel.Lookup{ByCVE: map[string]intel.Enrichment{}})
