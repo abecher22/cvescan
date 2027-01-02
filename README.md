@@ -1,7 +1,7 @@
 # cvescan
 
 A single-binary CLI that detects known CVEs affecting software installed on
-your machine (macOS and Linux), using the [NVD](https://nvd.nist.gov/developers)
+your machine (macOS, Linux, and Windows), using the [NVD](https://nvd.nist.gov/developers)
 (National Vulnerability Database) API and [OSV.dev](https://osv.dev) for
 language packages. Results open in an interactive k9s-style TUI; pass
 `--no-tui` (or pipe the output) for the plain table, `--json` for
@@ -24,6 +24,23 @@ it with `dpkg`:
 ```sh
 sudo dpkg -i cvescan_<version>_amd64.deb   # x86_64
 sudo dpkg -i cvescan_<version>_arm64.deb   # ARM64
+```
+
+### Windows
+
+Download the `.zip` for your architecture from the
+[releases page](https://github.com/abecher22/cvescan/releases), extract it,
+and run the executable:
+
+```powershell
+# Extract cvescan_<version>_windows_amd64.zip
+.\cvescan.exe
+```
+
+Or install with [WinGet](https://github.com/microsoft/winget-pkgs) (when available):
+
+```powershell
+winget install cvescan
 ```
 
 ### Any platform with Go — go install
@@ -982,6 +999,43 @@ whose security data is not published there falls back to NVD, which
 answers for it rather than silently reporting the host clean. NVD keeps the
 distributions OSV does not cover (Fedora, RHEL, openSUSE, Arch) and the
 kernel target.
+
+## Windows support
+
+cvescan runs on Windows 10 and Windows 11 (both x86_64 and ARM64). The
+inventory comes from multiple sources:
+
+- **Registry** — the Windows Registry stores uninstall entries for installed
+  software under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
+  (system-wide installs) and `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
+  (per-user installs). cvescan reads the `DisplayName`, `DisplayVersion`,
+  and `InstallLocation` from each subkey.
+- **Package managers** — cvescan enumerates installed software from the
+  major Windows package managers, in this order:
+  - **winget** (Windows Package Manager) — the official Microsoft manager.
+  - **Chocolatey** — the community package manager.
+  - **Scoop** — the console package manager.
+- **Disk** — standard installation directories are scanned for executables:
+  `C:\Program Files`, `C:\Program Files (x86)`, and
+  `%LOCALAPPDATA%\Programs`.
+
+It is the same best-effort, no-admin approach as everywhere else:
+
+- Versions are extracted from registry entries and executable file metadata,
+  then reduced to the upstream form NVD CPE ranges are written against.
+- Every installed package is a scan target — on Windows the registry and
+  package managers together *are* the inventory. Narrow a run with `--apps`.
+- The OS version comes from the registry (`HKLM\SOFTWARE\Microsoft\Windows
+  NT\CurrentVersion\ProductName`), e.g. `Windows 11 Pro`.
+- The running kernel is scanned as the OS target — NVD's `windows` CPE
+  family, matched against the version from the registry
+  (`10.0.22621` is reported as `10.0`).
+- The TUI's helpers work on Windows too: reference links open with the
+  default browser, and yanking a CVE copies it with the system clipboard.
+
+Windows support is new and may have gaps in package manager detection and
+version extraction. If a piece of software is not detected, please
+[open an issue](https://github.com/abecher22/cvescan/issues).
 
 ## TUI
 

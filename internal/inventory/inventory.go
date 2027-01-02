@@ -41,7 +41,7 @@ type App struct {
 func managedSource(source string) bool {
 	switch source {
 	case "homebrew", "dpkg", "rpm", "pacman", "snap", "flatpak",
-		"pip", "npm", "gem", "cargo", "gobin":
+		"pip", "npm", "gem", "cargo", "gobin", "registry":
 		return true
 	}
 	return false
@@ -82,7 +82,9 @@ func SelectScanTargets(apps []App, all bool) []App {
 	for _, a := range apps {
 		if all || managedSource(a.Source) ||
 			strings.HasPrefix(a.Path, "/Applications/") ||
-			strings.HasPrefix(a.Path, "/System/Applications/") {
+			strings.HasPrefix(a.Path, "/System/Applications/") ||
+			strings.HasPrefix(a.Path, "C:\\Program Files\\") ||
+			strings.HasPrefix(a.Path, "C:\\Program Files (x86)\\") {
 			candidates = append(candidates, a)
 		}
 	}
